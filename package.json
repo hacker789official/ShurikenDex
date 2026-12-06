@@ -1,0 +1,10 @@
+{
+  "name": "shurikendex",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A static browser-based creature collection and expedition game.",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "check": "python3 scripts/check_repo.py"
+  }
+}

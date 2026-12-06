@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a reproducible problem in the game
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Please avoid uploading save files unless they have been sanitized and are necessary to reproduce the issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear description of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: 1. Open ...\n2. Select ...\n3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and version
+      placeholder: Firefox 132 on Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: console
+    attributes:
+      label: Console errors or screenshots
+      description: Remove personal information before sharing.
+    validations:
+      required: false
