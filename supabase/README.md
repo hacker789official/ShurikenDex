@@ -6,7 +6,7 @@ The versioned migration in `migrations/` creates the multiplayer database founda
 
 The schema was applied to the Supabase project on 2026-12-06. Supabase records version `20261206181237` (`20261206174500_shurikendex_multiplayer_core`) for the core schema and version `20261206181541` (`20261206181500_shurikendex_foreign_key_indexes`) for the follow-up indexes. Verification confirmed all seven tables in `public`, with RLS enabled on each; all are currently empty. Both local migration filenames match their recorded remote versions so a later CLI deployment can recognize them as already applied.
 
-The database was initially unreachable while hibernated. After the project finished waking, the authenticated connector returned successfully for table/migration inspection and bounded SQL queries. The final automated health check completed without health findings. At final verification, the Supabase Dashboard overview still displayed `Unhealthy` and `No migrations`, despite the management API confirming both applied versions; treat those overview cards as stale/inconsistent and rely on the verified migration and SQL results unless the dashboard refreshes.
+The database was initially unreachable while hibernated. After the project finished waking, the authenticated connector returned successfully for table/migration inspection and bounded SQL queries. The final automated health check completed without health findings. The Dashboard initially displayed `Unhealthy` and `No migrations`; after a full page reload it showed `Healthy` and listed `20261206181500_shurikendex_foreign_key_indexes` as the latest migration, consistent with the verified migration history.
 
 ## Applying in another environment
 
