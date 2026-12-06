@@ -11,7 +11,7 @@ This repository contains the static, single-player browser game supplied in the 
 A modern browser is sufficient to play. Serving over HTTP is recommended instead of opening `index.html` as a `file://` URL.
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/hacker789official/ShurikenDex.git
 cd ShurikenDex
 python3 -m http.server 8000
 ```
