@@ -2,7 +2,7 @@
 
 **Monsters and Chill** — a browser-based creature collection and expedition game.
 
-This repository contains the static, single-player browser game supplied in the project archive. It uses plain HTML, CSS, and JavaScript; the original build has no framework, package dependencies, account system, shared database, or multiplayer server. The repository is being prepared for a server-backed multiplayer extension while preserving the existing game and save format wherever possible.
+This repository contains the static, single-player browser game supplied in the project archive. It uses plain HTML, CSS, and JavaScript and has no framework or package dependencies. The Supabase multiplayer schema has been applied, but the game does not yet include account login, online synchronization, or a trusted battle server; current progress remains in browser storage.
 
 > **Unofficial fan project.** Pokémon and related characters, names, and marks belong to their respective owners. See [Licensing and asset attribution](docs/LICENSING.md) before reusing or redistributing anything from this repository.
 
@@ -34,9 +34,9 @@ Admin and cheat tools are hidden unless unlocked for the current page session. T
 
 The planned online layer will add player identities and profiles, shareable/public teams, visible game-currency balances, and invite/matchmaking player-versus-player battles. The service must be authoritative for identity, ownership, match results, and all currency changes so clients cannot award themselves tokens or money. See the [multiplayer architecture plan](docs/ONLINE_MULTIPLAYER_PLAN.md).
 
-**These online features are not implemented or hosted yet.** A multiplayer service requires a persistent server and shared database; local browser saves alone cannot synchronize players. No real-money payments or purchase flow are part of the current scope.
+**The database foundation is applied; multiplayer is not live in the game yet.** Authentication, frontend synchronization, challenge handling, and authoritative battle resolution still need to be implemented. No real-money payments or purchase flow are part of the current scope.
 
-The additive multiplayer database migration has been drafted and passed local PostgreSQL syntax validation, but it has **not** been applied to Supabase: authenticated database metadata and read-only queries are currently timing out. See [Supabase schema setup](supabase/README.md) for the migration and security model; do not assume the remote database is configured.
+Supabase migration version `20261206181237` created seven public tables; follow-up migration `20261206181541` added four foreign-key indexes. All seven tables have row-level security enabled and are currently empty. See [Supabase schema setup](supabase/README.md) for the table access model and post-migration diagnostics.
 
 ## Repository checks
 
