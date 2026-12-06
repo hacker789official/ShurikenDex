@@ -1453,6 +1453,49 @@ Game Guide
         </div>
     </div>
 
+    <section id="online-panel" class="online-panel" role="dialog" aria-modal="true" aria-labelledby="online-panel-title" hidden>
+        <div class="online-panel-header">
+            <div>
+                <h1 id="online-panel-title">Online multiplayer</h1>
+                <p id="online-status" role="status" aria-live="polite">Checking connection…</p>
+            </div>
+            <button id="online-close-button" type="button" class="online-action" aria-label="Close online multiplayer panel">Close</button>
+        </div>
+        <p class="online-config-note"><strong>Configuration/status:</strong> Email magic links require the deployed site URL to be allowed in Supabase Authentication → URL Configuration (Site URL and Redirect URLs). The <code>multiplayer</code> Edge Function must also be deployed with the documented actions; otherwise online requests will report an endpoint error.</p>
+        <div id="online-unauthenticated">
+            <form id="online-login-form">
+                <label for="online-email">Email address</label>
+                <div class="online-form-row">
+                    <input id="online-email" name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@example.com">
+                    <button id="online-login-button" class="online-action" type="submit">Send sign-in link</button>
+                </div>
+            </form>
+            <p class="online-help">Passwordless sign-in. Your game save stays in this browser.</p>
+        </div>
+        <div id="online-authenticated" hidden>
+            <p>Signed in as <strong id="online-user-email"></strong></p>
+            <div class="online-controls">
+                <button id="online-logout-button" class="online-action" type="button">Sign out</button>
+                <button id="online-refresh-button" class="online-action" type="button">Refresh online lists</button>
+                <button id="online-publish-button" class="online-action" type="button">Publish selected preview team</button>
+            </div>
+        </div>
+        <div class="online-columns">
+            <section aria-labelledby="online-players-title">
+                <h2 id="online-players-title">Public players</h2>
+                <div id="online-players" class="online-list"><p class="online-empty">Loading public players…</p></div>
+            </section>
+            <section aria-labelledby="online-inbox-title">
+                <h2 id="online-inbox-title">Challenge inbox</h2>
+                <div id="online-inbox" class="online-list"><p class="online-empty">Sign in to view your inbox.</p></div>
+            </section>
+            <section aria-labelledby="online-outbox-title">
+                <h2 id="online-outbox-title">Sent challenges</h2>
+                <div id="online-outbox" class="online-list"><p class="online-empty">Sign in to view sent challenges.</p></div>
+            </section>
+        </div>
+    </section>
+
     <div id="menu-button-parent" ><div id="menu-button">
         
 <svg onclick="openMenu()" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" height="24" width="24">
@@ -1563,6 +1606,11 @@ Game Guide
             <img src="img/items/key.png">
             <span>Settings</span>
         </div>
+
+        <button class="menu-item online-menu-item" id="online-open-button" type="button" onclick="openOnlinePanel()" aria-haspopup="dialog" aria-controls="online-panel">
+            <img src="img/items/vs.png" alt="">
+            <span>Online</span>
+        </button>
 
         <div class="menu-item" id="menu-item-fullscreen" onclick="document.documentElement.requestFullscreen(); openMenu()">
             <img src="img/items/wideLens.png">
@@ -1732,6 +1780,8 @@ Game Guide
 
     <script src="scripts/save.js"></script>
     <script src="scripts/extras.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="scripts/online.js"></script>
 </body>
 </html>
 

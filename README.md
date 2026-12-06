@@ -1,8 +1,8 @@
 # ShurikenDex
 
-**Monsters and Chill** — a browser-based creature collection and expedition game.
+**ShurikenDex** — a browser-based creature collection and expedition game.
 
-This repository contains the static, single-player browser game supplied in the project archive. It uses plain HTML, CSS, and JavaScript and has no framework or package dependencies. The Supabase multiplayer schema has been applied, but the game does not yet include account login, online synchronization, or a trusted battle server; current progress remains in browser storage.
+ShurikenDex is a static HTML/CSS/JavaScript browser game that preserves offline play and local saves while adding an opt-in Supabase multiplayer layer. Online authentication, private team snapshot sync, public-player browsing, and challenge management are implemented in the client; a minimal trusted server combat subset is defined in the Edge Function and SQL migration.
 
 > **Unofficial fan project.** Pokémon and related characters, names, and marks belong to their respective owners. See [Licensing and asset attribution](docs/LICENSING.md) before reusing or redistributing anything from this repository.
 
@@ -32,9 +32,9 @@ Admin and cheat tools are hidden unless unlocked for the current page session. T
 
 ## Multiplayer direction
 
-The planned online layer will add player identities and profiles, shareable/public teams, visible game-currency balances, and invite/matchmaking player-versus-player battles. The service must be authoritative for identity, ownership, match results, and all currency changes so clients cannot award themselves tokens or money. See the [multiplayer architecture plan](docs/ONLINE_MULTIPLAYER_PLAN.md).
+The planned online layer will add player identities and profiles, shareable/public teams, visible game-currency balances, and invite/matchmaking player-versus-player battles. The service must be authoritative for identity, ownership, match results, and all currency changes so clients cannot award themselves tokens or money. See the [multiplayer architecture plan](docs/ONLINE_MULTIPLAYER_PLAN.md), [online client integration](docs/ONLINE_CLIENT.md), and [Supabase server notes](supabase/README.md).
 
-**The database foundation is applied; multiplayer is not live in the game yet.** Authentication, frontend synchronization, challenge handling, and authoritative battle resolution still need to be implemented. No real-money payments or purchase flow are part of the current scope.
+**Multiplayer is an early, unverified slice.** The original schema is applied; the newer server API migration and Edge Function require deployment and two-account end-to-end testing before public use. The battle UI does not yet play server matches, and the server combat subset is intentionally not the full game's combat rules. No real-money payments or purchase flow are part of the current scope.
 
 Supabase migration version `20261206181237` created seven public tables; follow-up migration `20261206181541` added four foreign-key indexes. All seven tables have row-level security enabled and are currently empty. See [Supabase schema setup](supabase/README.md) for the table access model and post-migration diagnostics.
 
