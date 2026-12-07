@@ -121,7 +121,7 @@ function mulberry32(a) {
 
 
 
-function givePkmn(poke, level) {
+function givePkmn(poke, level, options = {}) {
     const finalLevel = level ?? 1;
 
     poke.caught++;
@@ -130,35 +130,8 @@ function givePkmn(poke, level) {
     // Asegurarse de que exista newMoves
     poke.newMoves = poke.newMoves || [];
 
-    for (let lvl = 1; lvl <= finalLevel; lvl++) {
-        if (lvl === 1 || lvl % 7 === 0) {
-            const learntMove = learnPkmnMove(poke.id, lvl);
-            if (!learntMove) continue;
-
-            // Añadir al movepool solo si no está ya
-            if (!poke.movepool.includes(learntMove)) {
-                poke.movepool.push(learntMove);
-            }
-
-        }
-    }
-
-    // equips moves into slots
-    const slots = ["slot1", "slot2", "slot3", "slot4"];
-    const equippedMoves = Object.values(poke.moves).filter(m => m);
-    const availableMoves = poke.movepool.filter(m => !equippedMoves.includes(m));
-
-    let i = 0;
-    for (const slot of slots) {
-    if (!poke.moves[slot] && availableMoves[i]) {
-        poke.moves[slot] = availableMoves[i];
-        i++;
-    }
-    }
-
     poke.level = finalLevel;
-
-
+    PokemonMovePlanner.applyBestMoves(poke, finalLevel, move);
 
     poke.ability = learnPkmnAbility(poke.id);
 
@@ -166,7 +139,7 @@ function givePkmn(poke, level) {
 
 
 
-    updatePokedex();
+    if (!options.skipPokedexUpdate) updatePokedex();
 }
 
 
@@ -1076,9 +1049,7 @@ function leaveCombat(){
     }
 
     if (pkmn[hatchedPkmn].caught === 0) { //first time got
-        const newMove = learnPkmnMove(hatchedPkmn,1)
-        pkmn[hatchedPkmn].movepool.push(newMove)
-        pkmn[hatchedPkmn].moves.slot1 = newMove 
+        PokemonMovePlanner.applyBestMoves(pkmn[hatchedPkmn], pkmn[hatchedPkmn].level || 1, move)
         pkmn[hatchedPkmn].ability = learnPkmnAbility(pkmn[hatchedPkmn].id)    
         divTag = `<span>New!</span>`
     } 
@@ -1142,9 +1113,7 @@ function leaveCombat(){
     }
 
     if (pkmn[i].caught === 0) { //first time got
-        const newMove = learnPkmnMove(i,1)
-        pkmn[i].movepool.push(newMove)
-        pkmn[i].moves.slot1 = newMove 
+        PokemonMovePlanner.applyBestMoves(pkmn[i], pkmn[i].level || 1, move)
         pkmn[i].ability = learnPkmnAbility(pkmn[i].id)    
         divTag = `<span>New!</span>`
     } 

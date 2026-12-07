@@ -466,6 +466,10 @@ function adminUnlocked() {
 }
 
 function tryUnlockAdmin() {
+    if (saved && saved.firstTimePlaying) {
+        alert("Finish the starter selection before opening the admin panel.");
+        return;
+    }
     if (adminUnlocked()) { openAdminPanel(); return }
     const entered = window.prompt("Admin passcode:");
     if (entered === null) return;
@@ -535,6 +539,7 @@ function adminSetLevel(id, target) {
         if (learnt !== undefined && p.level % 7 === 0 && !p.movepool.includes(learnt)) p.movepool.push(learnt);
     }
     if (p.level > target) p.level = target;
+    PokemonMovePlanner.applyBestMoves(p, p.level, move);
     p.exp = 0;
 
     // same level-up evolution unlock the game does
@@ -582,11 +587,13 @@ function buildAdminPanel() {
         <div class="admin-section">
             <h3>Pokemon</h3>
             <div class="admin-row">
-                <input id="admin-pkmn" class="grow" list="admin-pkmn-list" placeholder="Pokemon name (e.g. pikachu)" autocomplete="off">
+                <input id="admin-pkmn" class="grow" list="admin-pkmn-list" placeholder="Pokemon or form ID (e.g. pikachu)" autocomplete="off">
                 <input id="admin-level" class="num" type="number" min="1" max="100" value="100" title="Level">
             </div>
+            <div class="admin-note">All ${Object.keys(pkmn).length} catalog entries are searchable, including hidden and unobtainable forms. New player-owned Pokemon receive the strongest level-eligible damaging moves automatically. This panel only changes the local offline save, not multiplayer permissions.</div>
             <div class="admin-row">
-                <div class="admin-btn" data-act="pkGive">Catch / give</div>
+                <div class="admin-btn" data-act="pkGive">Grant / best moves</div>
+                <div class="admin-btn" data-act="pkOptimize">Best moves now</div>
                 <div class="admin-btn" data-act="pkLevel">Set level</div>
                 <div class="admin-btn" data-act="pkIvs">Max IVs</div>
                 <div class="admin-btn" data-act="pkShiny">Toggle shiny</div>
@@ -594,7 +601,8 @@ function buildAdminPanel() {
             <div class="admin-row">
                 <div class="admin-btn" data-act="allLevel">All caught: Lv 100</div>
                 <div class="admin-btn" data-act="allIvs">All caught: Max IVs</div>
-                <div class="admin-btn danger" data-act="catchAll">Catch every Pokemon</div>
+                <div class="admin-btn danger" data-act="catchAll">Catch all obtainable: Lv 1</div>
+                <div class="admin-btn danger" data-act="catchAllCatalog">Grant full catalog</div>
             </div>
         </div>
 
@@ -659,6 +667,10 @@ function updateAdminSpeedButtons() {
 
 function openAdminPanel() {
     if (!adminUnlocked()) { tryUnlockAdmin(); return }
+    if (saved && saved.firstTimePlaying) {
+        adminLog("Finish the starter selection before using admin tools.");
+        return;
+    }
     buildAdminPanel();
     document.getElementById("admin-overlay").style.display = "flex";
     updateAdminSpeedButtons();
@@ -707,13 +719,20 @@ function adminAction(act, data) {
             if (!(id = adminPickPkmn())) return;
             if (pkmn[id].caught > 0) adminSetLevel(id, adminLevelInput());
             else givePkmn(pkmn[id], adminLevelInput());
-            adminLog(`${format(id)} is now level ${pkmn[id].level}.`);
+            adminLog(`${format(id)} is now level ${pkmn[id].level} with its best available moves.`);
             break;
 
         case "pkLevel":
             if (!(id = adminPickPkmn())) return;
             adminSetLevel(id, adminLevelInput());
-            adminLog(`${format(id)} is now level ${pkmn[id].level}.`);
+            adminLog(`${format(id)} is now level ${pkmn[id].level} with its best available moves.`);
+            break;
+
+        case "pkOptimize":
+            if (!(id = adminPickPkmn())) return;
+            if (!(pkmn[id].caught > 0)) { adminLog(`${format(id)} is not caught yet. Use Grant / best moves first.`); return }
+            const bestMoves = PokemonMovePlanner.applyBestMoves(pkmn[id], pkmn[id].level, move);
+            adminLog(`${format(id)} moves optimized: ${bestMoves.map(moveId => format(moveId)).join(", ") || "no damaging moves available"}.`);
             break;
 
         case "pkIvs":
@@ -748,8 +767,18 @@ function adminAction(act, data) {
         case "catchAll": {
             const list = Object.keys(pkmn).filter(pid => !(pkmn[pid].caught > 0) && pkmn[pid].tagObtainedIn !== "unobtainable");
             if (!window.confirm(`Catch ${list.length} missing Pokemon at level 1?`)) return;
-            for (const pid of list) givePkmn(pkmn[pid], 1);
-            adminLog(`Caught ${list.length} Pokemon.`);
+            for (const pid of list) givePkmn(pkmn[pid], 1, { skipPokedexUpdate: true });
+            adminLog(`Caught ${list.length} obtainable Pokemon at level 1.`);
+            break;
+        }
+
+        case "catchAllCatalog": {
+            const list = Object.keys(pkmn).filter(pid => !(pkmn[pid].caught > 0));
+            if (!list.length) { adminLog("Every catalog Pokemon is already caught."); return }
+            const level = adminLevelInput();
+            if (!window.confirm(`Grant all ${list.length} missing Pokemon/forms, including hidden and unobtainable entries, at level ${level}? This changes only the local save and may be difficult to undo without resetting progress.`)) return;
+            for (const pid of list) givePkmn(pkmn[pid], level, { skipPokedexUpdate: true });
+            adminLog(`Granted ${list.length} catalog Pokemon/forms at level ${level}.`);
             break;
         }
 
