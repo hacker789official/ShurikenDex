@@ -52,21 +52,22 @@ test("accepting requires a team; declining does not", () => {
   });
 });
 
-test("battle input permits only a revisioned action and strips forged outcome/reward fields", () => {
+test("battle input uses a distinct command field and strips forged outcome/reward fields", () => {
   assert.deepEqual(validateBattleAction({
     battle_id: BATTLE_ID,
     expected_revision: 4,
-    action: "strike",
+    action: "battle_action",
+    command: "strike",
     winner_id: USER_ID,
     result: { winner_id: USER_ID },
     reward: 999999,
   }), {
     battle_id: BATTLE_ID,
     expected_revision: 4,
-    action: "strike",
+    command: "strike",
   });
-  assert.throws(() => validateBattleAction({ battle_id: BATTLE_ID, expected_revision: 1, action: "win" }), /strike or brace/);
-  assert.throws(() => validateBattleAction({ battle_id: BATTLE_ID, expected_revision: 0, action: "brace" }), /positive integer/);
+  assert.throws(() => validateBattleAction({ battle_id: BATTLE_ID, expected_revision: 1, command: "win" }), /strike or brace/);
+  assert.throws(() => validateBattleAction({ battle_id: BATTLE_ID, expected_revision: 0, command: "brace" }), /positive integer/);
 });
 
 test("directory and inbox listing inputs are bounded", () => {
@@ -79,7 +80,7 @@ test("directory and inbox listing inputs are bounded", () => {
 });
 
 test("migration leaves participant read policies and locks mutation RPCs to service_role", async () => {
-  const sql = await readFile(new URL("../../migrations/20261206200000_shurikendex_server_multiplayer_api.sql", import.meta.url), "utf8");
+  const sql = await readFile(new URL("../../migrations/20261207021301_shurikendex_server_multiplayer_api.sql", import.meta.url), "utf8");
   assert.match(sql, /drop policy if exists teams_insert_owner/i);
   assert.match(sql, /revoke insert, update, delete on public\.teams from public, anon, authenticated/i);
   assert.match(sql, /grant select on public\.battles, public\.battle_challenges to authenticated/i);

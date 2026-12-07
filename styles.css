@@ -6953,6 +6953,16 @@ transform: translateY(-1rem);
 }
 .online-card p, .online-empty { margin: 0; }
 .online-empty { padding: 0.5rem; opacity: 0.8; }
+.online-battle-section { min-width: 0; }
+.online-battle-card { align-items: stretch; flex-direction: column; }
+.online-battle-card > strong { font-size: 1.05rem; }
+.online-battle-meta { font-size: 0.9rem; opacity: 0.82; }
+.online-health-row { display: grid; grid-template-columns: minmax(5rem, 1fr) minmax(6rem, 2fr) 3rem; align-items: center; gap: 0.55rem; width: 100%; }
+.online-health-track { height: 0.7rem; overflow: hidden; border-radius: 99px; background: rgba(0, 0, 0, 0.18); }
+.online-health-fill { height: 100%; border-radius: inherit; background: #3d9b62; transition: width 160ms ease; }
+.online-health-fill[data-low="true"] { background: #c04a49; }
+.online-battle-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.online-turn-status { font-weight: 700; }
 .online-menu-item { color: var(--dark1); font-family: inherit; }
 .online-menu-item img { pointer-events: none; }
 body.online-panel-open { overflow: hidden; }
@@ -6960,4 +6970,5 @@ body.online-panel-open { overflow: hidden; }
     .online-panel { inset: 0; border-radius: 0; }
     .online-form-row > button { flex: 1 1 100%; }
     .online-controls > button { flex: 1 1 100%; }
+    .online-battle-actions > button { flex: 1 1 8rem; }
 }

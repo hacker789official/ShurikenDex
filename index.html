@@ -1461,7 +1461,7 @@ Game Guide
             </div>
             <button id="online-close-button" type="button" class="online-action" aria-label="Close online multiplayer panel">Close</button>
         </div>
-        <p class="online-config-note"><strong>Configuration/status:</strong> Email magic links require the deployed site URL to be allowed in Supabase Authentication → URL Configuration (Site URL and Redirect URLs). The <code>multiplayer</code> Edge Function must also be deployed with the documented actions; otherwise online requests will report an endpoint error.</p>
+        <p class="online-config-note"><strong>Configuration/status:</strong> Email magic links require the deployed site URL to be allowed in Supabase Authentication → URL Configuration (Site URL and Redirect URLs). The backend is deployed; online rooms currently use the test-only <code>minimal-v1</code> ruleset, not the full exploration combat engine. Your offline save remains local.</p>
         <div id="online-unauthenticated">
             <form id="online-login-form">
                 <label for="online-email">Email address</label>
@@ -1494,6 +1494,11 @@ Game Guide
                 <div id="online-outbox" class="online-list"><p class="online-empty">Sign in to view sent challenges.</p></div>
             </section>
         </div>
+        <section aria-labelledby="online-battles-title" class="online-battle-section">
+            <h2 id="online-battles-title">Battle rooms</h2>
+            <p class="online-help">Room state and turns come from the server. If you reconnect or a turn is stale, refresh to load the latest revision.</p>
+            <div id="online-battles" class="online-list"><p class="online-empty">Sign in to view your matches.</p></div>
+        </section>
     </section>
 
     <div id="menu-button-parent" ><div id="menu-button">

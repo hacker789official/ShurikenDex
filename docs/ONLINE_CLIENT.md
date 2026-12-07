@@ -6,25 +6,37 @@ This is a frontend-only adapter for the existing static game. It uses the Supaba
 
 The Supabase URL and publishable key are in `scripts/online.js`. The client loads `@supabase/supabase-js@2` from jsDelivr. Serve the game from a stable HTTPS URL for production authentication (localhost is suitable for local testing).
 
-**Dashboard configuration required:** In Supabase Authentication → URL Configuration, configure the production site as the Site URL and allow the exact deployed game URL (including any path) under Redirect URLs. Magic-link sign-in requests redirect to the current page URL. If the URL is not allowed, the provider can reject or redirect sign-in unexpectedly. Configure email templates/provider delivery in Supabase as appropriate. The UI displays this status note so the requirement is visible.
+Supabase Authentication → URL Configuration must use the production origin as the Site URL and allow the exact deployed game URL (including any path) under Redirect URLs. Magic-link sign-in requests redirect to the current page URL. Configure email delivery/template behavior as appropriate.
 
-The `multiplayer` Edge Function is not part of this client change and must be deployed separately. Until it is available, authenticated calls display function errors; the game remains playable offline. Current repository documentation says the backend API is not yet complete. This client contract is an integration proposal, not a claim that the actions are deployed or verified.
+The additive server API migration is live as version `20261207021301` (`shurikendex_server_multiplayer_api`) and `multiplayer` Edge Function v4 is active. Public-player listing returned HTTP 200 both without Authorization and with the browser client's publishable-key Bearer header; protected actions returned HTTP 401 without a session or with an invalid token. Supabase Auth has email/signup enabled and auto-confirm disabled, but the dashboard Site URL is `http://localhost:3000`, the Redirect URLs list is empty, and email uses the default sender (no custom SMTP). A successful magic-link session and two-account E2E test have not been completed, so multiplayer remains experimental.
 
 ## Edge Function request contract
 
-Each call is `supabase.functions.invoke("multiplayer", { body: { action, ...payload } })`. The function verifies bearer tokens itself; its Supabase gateway deployment must allow the anonymous directory request, while every non-directory action is rejected without a verified session. It returns JSON and non-2xx status codes for failures.
+Each call is `supabase.functions.invoke("multiplayer", { body: { action, ...payload } })`. The function verifies bearer tokens itself; its gateway deployment uses `verify_jwt=false` only to allow the public directory request, including the publishable-key Bearer header emitted by the browser client. Invalid tokens are ignored only for `list_players`; every other action requires a verified session. It returns JSON and non-2xx status codes for failures.
 
-| Action | Auth | Request payload after `action` | Expected successful response |
+| Action | Auth | Request payload after `action` | Behavior |
 | --- | --- | --- | --- |
-| `list_players` | Optional (public directory) | `{ limit: 50 }` | `{ players: [{ id, handle, display_name }] }`, containing only public profiles and no email/private data. |
-| `list_teams` | Required | `{}` | `{ teams: [{ id, slot, revision, ... }] }` for the signed-in owner only. |
-| `list_challenges` | Required | `{ limit: 50 }` | `{ challenges: [...] }`. The client separates rows by challenger/opponent IDs; names are not currently joined. |
-| `challenge` | Required | `{ opponent_id, team_id }` | `{ challenge: { id, status } }` or equivalent success object. Sender identity must come from the JWT, never the request body. |
-| `respond_challenge` | Required | `{ challenge_id, decision: "accept" | "decline", team_id? }` | `{ challenge: { id, status } }`. Server must authorize the recipient. |
-| `publish_team` | Required | `{ team: { slot, name, format, visibility, team_data, expected_revision? } }` | `{ team: { id, revision, ... } }`. Owner identity is server-derived; updates use optimistic revision checks. |
-| `battle_action` | Required | `{ battle_id, expected_revision, action: "strike" | "brace" }` | Server-derived battle status/result/revision. Client cannot submit HP, winner, or rewards. |
+| `list_players` | Optional (public directory) | `{ limit: 50 }` | Returns only opt-in public profiles; no private profile or unconsented balances. |
+| `list_teams` | Required | `{}` | Returns the signed-in owner's team IDs, slots, visibility, and revisions; not team snapshots. |
+| `list_challenges` | Required | `{ limit: 50 }` | Returns only challenge rows where the signed-in player is challenger or opponent. |
+| `challenge` | Required | `{ opponent_id, team_id }` | Challenges a distinct, publicly discoverable player using the caller's owned team snapshot. |
+| `respond_challenge` | Required | `{ challenge_id, decision: "accept" | "decline", team_id? }` | Only the challenged player can respond; acceptance atomically creates the match. |
+| `publish_team` | Required | `{ team: { slot, name, format, visibility, team_data, expected_revision? } }` | Publishes a bounded selected-team snapshot; updates use optimistic revision checks. |
+| `list_battles` | Required | `{ limit: 20 }` | Returns only the caller's battle rooms and a narrow state projection: HP, guard, revision, turn, status and team labels. Hidden state is not returned wholesale. |
+| `battle_action` | Required | `{ battle_id, expected_revision, command: "strike" | "brace" }` | Applies a server-owned, current-turn action. The client cannot supply HP, winner, result or reward. `command` is distinct from top-level `action`. |
 
-`publish_team` sends only this versioned, minimal preview-team representation; empty slots have null IDs:
+The API action `battle_action` is the route discriminator; the combat operation is carried in `command`. Example:
+
+```json
+{
+  "action": "battle_action",
+  "battle_id": "3f4adf74-a4aa-4e50-aadc-8d0edbb171ad",
+  "expected_revision": 2,
+  "command": "strike"
+}
+```
+
+`publish_team` sends only a versioned, minimal preview-team representation; empty slots have null IDs:
 
 ```json
 {
@@ -37,14 +49,16 @@ Each call is `supabase.functions.invoke("multiplayer", { body: { action, ...payl
 }
 ```
 
-The actual request sends all six slots as opaque `team_data`, never `saved`, active battle state, item inventory, progress, complete Pokémon records, or the full offline save. It extracts IDs from `saved.previewTeams[saved.currentPreviewTeam]` at click time. Published teams default to private visibility. The client loads the player's own remote team IDs so they can be selected for challenge creation/acceptance; if no matching team is published, the UI asks the player to publish first.
+The actual request sends all six slots as opaque `team_data`, never `saved`, active battle state, item inventory, progress, complete creature records, or the full offline save. It extracts IDs from `saved.previewTeams[saved.currentPreviewTeam]` at click time. Published teams default to private visibility. The online client loads the player's team IDs to choose for challenge creation/acceptance; if no matching team is published, it asks the player to publish first.
 
-All server-provided names and statuses are rendered with DOM `textContent`. The adapter does not interpolate remote strings into HTML or call database table APIs. The server applies profile privacy and participant checks, bounded input validation, and revision checks. It does not yet implement rate limits, moderation/blocking, profile-privacy controls in the UI, or account progression proof.
+## Battle-room behavior
 
-## Current scope and limitations
+Accepted matches appear under **Battle rooms**. The client displays server HP, turn owner, status and revision, enables Strike/Brace only on the authenticated player's turn, sends the observed `expected_revision`, then reloads the server view. A stale revision is rejected and refreshed instead of being guessed locally. While the panel is open and visible, active rooms poll every five seconds; opening the panel after a reload also reloads rooms from the server. Polling is a delivery mechanism, not authority.
 
-- Email magic-link authentication, Supabase-managed session persistence/restoration, sign-out, and a visible offline state are implemented.
-- The public-player list, challenge inbox/outbox, create/respond buttons, and selected-team snapshot publish UI depend on the function contract above.
-- The server creates matches and provides an authoritative `minimal-v1` combat action endpoint, but the game has no online battle-room UI, polling/reconnect interface, or reward settlement. This is not parity with the existing PvE rules.
-- The public-player browse call is anonymous-capable; challenge listing/mutations and team publication require an authenticated session. The function must enforce this independently.
-- The UI does not infer successful publication or challenge state until a request succeeds, and it never falls back to local mutations when the network is unavailable.
+The current trusted `minimal-v1` ruleset is only a boundary test: 100 HP each, Strike for 20 damage (10 into a one-use guard), Brace to set that guard, alternating turns, and no rewards. It is not the game's full exploration combat engine and must not be marketed as ranked or production balance.
+
+All server-provided names and statuses are rendered with DOM `textContent`. Protected operations derive player identity from the verified bearer token. The server enforces participant checks, bounded inputs, current-turn checks and revision CAS. It does not yet provide profile edit/privacy controls, block/report, rate limits, a full combat engine, reward settlement, or two-account verification.
+
+## Offline compatibility and release gate
+
+If the user is offline, online controls stop and the UI says so. It does not mutate local game state as a fallback. Keep offline play available and do not assume account backup or synchronization. Before public release, test a real magic link on the production HTTPS origin and run two separate accounts/devices through profile privacy, team publication, challenge acceptance/decline, battle turns, stale actions, disconnect/reconnect and authorization checks.

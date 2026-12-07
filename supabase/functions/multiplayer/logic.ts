@@ -16,7 +16,7 @@ export type ChallengeResponseInput = {
 export type BattleActionInput = {
   battle_id: string;
   expected_revision: number;
-  action: "strike" | "brace";
+  command: "strike" | "brace";
 };
 export type ListInput = {
   limit: number;
@@ -105,13 +105,13 @@ export function validateChallengeResponse(value: unknown): ChallengeResponseInpu
 
 export function validateBattleAction(value: unknown): BattleActionInput {
   const input = requireObject(value, "battle action");
-  if (input.action !== "strike" && input.action !== "brace") {
-    throw new Error("action must be strike or brace.");
+  if (input.command !== "strike" && input.command !== "brace") {
+    throw new Error("command must be strike or brace.");
   }
   return {
     battle_id: requireUuid(input.battle_id, "battle_id"),
     expected_revision: requirePositiveInteger(input.expected_revision, "expected_revision"),
-    action: input.action,
+    command: input.command,
   };
 }
 

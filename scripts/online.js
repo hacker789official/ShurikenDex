@@ -10,6 +10,8 @@
   var remoteTeams = [];
   var busy = false;
   var panelWasOpen = false;
+  var battleActionPending = new Set();
+  var battlePollTimer = null;
 
   function byId(id) { return document.getElementById(id); }
 
@@ -150,12 +152,133 @@
     if (!root.children.length) setListMessage(targetId, "No " + direction + " challenges.");
   }
 
+  function addHealthRow(root, label, hp) {
+    var value = Number.isFinite(hp) ? Math.max(0, Math.min(100, Math.trunc(hp))) : 100;
+    var row = document.createElement("div");
+    row.className = "online-health-row";
+    var name = document.createElement("span");
+    name.textContent = label;
+    var track = document.createElement("div");
+    track.className = "online-health-track";
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-label", label + " hit points");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", String(value));
+    var fill = document.createElement("div");
+    fill.className = "online-health-fill";
+    fill.dataset.low = value <= 25 ? "true" : "false";
+    fill.style.width = value + "%";
+    track.appendChild(fill);
+    var amount = document.createElement("span");
+    amount.textContent = value + " HP";
+    row.append(name, track, amount);
+    root.appendChild(row);
+  }
+
+  function renderBattles(data) {
+    var battles = getArray(data, ["battles"]);
+    var root = listContainer("online-battles");
+    if (!battles.length) {
+      setListMessage("online-battles", "No matches yet. Accept a challenge to open a battle room.");
+      return;
+    }
+    battles.forEach(function (battle) {
+      if (!battle || typeof battle !== "object") return;
+      var isChallenger = battle.challenger_id === currentUser.id;
+      var ownSide = isChallenger ? "challenger" : "opponent";
+      var otherSide = isChallenger ? "opponent" : "challenger";
+      var ownTeam = battle[ownSide + "_team"] || {};
+      var otherTeam = battle[otherSide + "_team"] || {};
+      var opponentName = safeText(otherTeam.name, "Opponent team", 40);
+      var card = document.createElement("article");
+      card.className = "online-card online-battle-card";
+      var heading = document.createElement("strong");
+      heading.textContent = "Battle room · " + opponentName;
+      card.appendChild(heading);
+
+      var state = battle.state && typeof battle.state === "object" ? battle.state : {};
+      addHealthRow(card, "Your team", state[ownSide + "_hp"]);
+      addHealthRow(card, opponentName, state[otherSide + "_hp"]);
+
+      var status = safeText(battle.status, "unknown", 24);
+      var turn = document.createElement("p");
+      turn.className = "online-turn-status";
+      if (status === "completed") {
+        turn.textContent = battle.winner_id === currentUser.id ? "You won" : "Match complete";
+      } else if (status === "in_progress" && battle.current_turn_player_id === currentUser.id) {
+        turn.textContent = "Your turn — choose an action";
+      } else if (status === "in_progress") {
+        turn.textContent = "Waiting for your opponent";
+      } else {
+        turn.textContent = "Match status: " + status;
+      }
+      card.appendChild(turn);
+
+      var meta = document.createElement("p");
+      meta.className = "online-battle-meta";
+      meta.textContent = "Server revision " + safeText(String(battle.revision || "—"), "—", 12) +
+        " · Turn " + safeText(String(battle.turn_number || 0), "0", 12) + " · " + safeText(battle.rule_set, "minimal-v1", 24);
+      card.appendChild(meta);
+
+      if (status === "in_progress" && battle.current_turn_player_id === currentUser.id) {
+        var controls = document.createElement("div");
+        controls.className = "online-battle-actions";
+        [
+          { label: "Strike", command: "strike" },
+          { label: "Brace", command: "brace" },
+        ].forEach(function (choice) {
+          var button = document.createElement("button");
+          button.type = "button";
+          button.className = "online-action";
+          button.textContent = choice.label;
+          button.disabled = !Number.isSafeInteger(battle.revision) || battleActionPending.has(battle.id);
+          button.addEventListener("click", function () {
+            submitBattleAction(battle.id, battle.revision, choice.command, button);
+          });
+          controls.appendChild(button);
+        });
+        card.appendChild(controls);
+      }
+      root.appendChild(card);
+    });
+    if (!root.children.length) setListMessage("online-battles", "No matches are available.");
+  }
+
+  function refreshBattleList() {
+    if (!currentUser || !navigator.onLine) return Promise.resolve();
+    return callFunction("list_battles", { limit: 20 }, true).then(renderBattles).catch(function (error) {
+      setListMessage("online-battles", "Could not load battle rooms. Refresh to retry.");
+      setStatus("Battle room refresh failed: " + safeText(error.message, "request failed", 180), "warning");
+    });
+  }
+
+  function submitBattleAction(battleId, revision, command, button) {
+    if (battleActionPending.has(battleId)) return;
+    battleActionPending.add(battleId);
+    button.disabled = true;
+    setStatus("Sending your action to the battle server…", "loading");
+    callFunction("battle_action", {
+      battle_id: battleId,
+      expected_revision: revision,
+      command: command,
+    }, true).then(function () {
+      setStatus("Server accepted the action. Loading the new battle revision…", "success");
+    }).catch(function (error) {
+      setStatus("Action not accepted: " + safeText(error.message, "request failed", 180) + ". Refreshing room state.", "warning");
+    }).finally(function () {
+      battleActionPending.delete(battleId);
+      refreshBattleList();
+    });
+  }
+
   function refreshOnline() {
     if (!navigator.onLine) {
       setStatus("Offline — online features are unavailable. Your local game and gameData save are unchanged.", "warning");
       setListMessage("online-players", "Connect to the internet to browse public players.");
       setListMessage("online-inbox", "Connect to the internet to load challenges.");
       setListMessage("online-outbox", "Connect to the internet to load challenges.");
+      setListMessage("online-battles", "Connect to the internet to load battle rooms.");
       return;
     }
     if (!client) {
@@ -170,9 +293,11 @@
     if (!currentUser) {
       setListMessage("online-inbox", "Sign in to view your inbox.");
       setListMessage("online-outbox", "Sign in to view sent challenges.");
+      setListMessage("online-battles", "Sign in to view your matches.");
       if (navigator.onLine) setStatus("Signed out — public player directory can be browsed; sign in to challenge players.", "info");
       return;
     }
+    refreshBattleList();
     callFunction("list_teams", {}, true).then(function (data) {
       remoteTeams = getArray(data, ["teams"]);
       return callFunction("list_challenges", { limit: 50 }, true);
@@ -281,6 +406,11 @@
     byId("online-email").focus();
     showSession();
     refreshOnline();
+    if (!battlePollTimer) {
+      battlePollTimer = window.setInterval(function () {
+        if (panelWasOpen && currentUser && navigator.onLine && document.visibilityState !== "hidden") refreshBattleList();
+      }, 5000);
+    }
   }
 
   function closePanel() {

@@ -4,7 +4,7 @@
 
 Extend the supplied browser game into a shared online experience without replacing the current creature, team, and battle loop. The first release should let a player sign in, establish a profile, publish or hide a team, view other players' permitted profile/team/currency information, challenge another player, finish a battle, and see the server-confirmed result and rewards.
 
-This document is a target architecture, not a claim that a backend or any of these features is live. Implementation and public hosting require an authorized persistent host and managed service setup.
+This document describes the long-term target architecture, not a claim that all listed features are complete. The Supabase schema and minimal server API have since been deployed; real-user authentication, two-account testing, full-combat parity, rewards, and operational hardening remain release gates. See the [current multiplayer release roadmap](MULTIPLAYER_ROADMAP.md) for live status and priorities.
 
 ## Player-facing scope
 

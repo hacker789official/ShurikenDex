@@ -110,14 +110,80 @@ async function publishTeam(admin: SupabaseClient, playerId: string, input: TeamI
   return response(201, { team: data });
 }
 
+function teamLabel(value: unknown): JsonObject {
+  const snapshot = asObject(value);
+  return {
+    name: typeof snapshot.name === "string" ? snapshot.name.slice(0, 40) : "Team",
+    slot: typeof snapshot.slot === "number" && Number.isInteger(snapshot.slot) ? snapshot.slot : null,
+  };
+}
+
+function safeBattleState(value: unknown): JsonObject {
+  const state = asObject(value);
+  const hp = (key: string) => {
+    const number = state[key];
+    return typeof number === "number" && Number.isFinite(number)
+      ? Math.max(0, Math.min(100, Math.trunc(number)))
+      : 100;
+  };
+  return {
+    challenger_hp: hp("challenger_hp"),
+    opponent_hp: hp("opponent_hp"),
+    challenger_guarded: state.challenger_guarded === true,
+    opponent_guarded: state.opponent_guarded === true,
+  };
+}
+
+async function listBattles(admin: SupabaseClient, playerId: string, limit: number): Promise<Response> {
+  const { data: rows, error } = await admin.from("battles")
+    .select("id, challenger_id, opponent_id, status, current_turn_player_id, turn_number, winner_id, result, created_at, started_at, completed_at, challenger_team_snapshot, opponent_team_snapshot")
+    .or(`challenger_id.eq.${playerId},opponent_id.eq.${playerId}`)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) return databaseError(error);
+  const battles = rows ?? [];
+  const ids = battles.map((battle) => battle.id);
+  const stateByBattle = new Map<string, { state: unknown; revision: number }>();
+  if (ids.length) {
+    const { data: states, error: stateError } = await admin.from("battle_states")
+      .select("battle_id, state, revision")
+      .in("battle_id", ids);
+    if (stateError) return databaseError(stateError);
+    for (const row of states ?? []) {
+      stateByBattle.set(row.battle_id, { state: row.state, revision: row.revision });
+    }
+  }
+  return response(200, {
+    battles: battles.map((battle) => {
+      const serverState = stateByBattle.get(battle.id);
+      return {
+        id: battle.id,
+        challenger_id: battle.challenger_id,
+        opponent_id: battle.opponent_id,
+        status: battle.status,
+        current_turn_player_id: battle.current_turn_player_id,
+        turn_number: battle.turn_number,
+        winner_id: battle.winner_id,
+        result: battle.result,
+        created_at: battle.created_at,
+        started_at: battle.started_at,
+        completed_at: battle.completed_at,
+        challenger_team: teamLabel(battle.challenger_team_snapshot),
+        opponent_team: teamLabel(battle.opponent_team_snapshot),
+        state: serverState ? safeBattleState(serverState.state) : null,
+        revision: serverState?.revision ?? null,
+        rule_set: "minimal-v1",
+      };
+    }),
+  });
+}
+
 async function handleAction(
   admin: SupabaseClient,
-  playerId: string | null,
+  playerId: string,
   action: string,
   payload: JsonObject,
 ): Promise<Response> {
-  if (action !== "list_players" && playerId === null) return fail(401, "Sign in to use this multiplayer action.");
-
   if (action === "publish_team") {
     const team = validateTeamInput(payload.team);
     return await publishTeam(admin, playerId, team);
@@ -188,13 +254,18 @@ async function handleAction(
     return response(200, { challenges: data ?? [] });
   }
 
+  if (action === "list_battles") {
+    const input = validateListInput(payload);
+    return await listBattles(admin, playerId, input.limit);
+  }
+
   if (action === "battle_action") {
     const input: BattleActionInput = validateBattleAction(payload);
     const { data, error } = await admin.rpc("apply_battle_action", {
       p_battle_id: input.battle_id,
       p_actor_id: playerId,
       p_expected_revision: input.expected_revision,
-      p_action: input.action,
+      p_action: input.command,
     });
     if (error) return databaseError(error);
     return response(200, { battle: data });
@@ -238,17 +309,24 @@ Deno.serve(async (request: Request): Promise<Response> => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
     const { data: authData, error: authError } = await authClient.auth.getUser(bearer[1]);
-    if (authError || !authData.user) return fail(401, "Access token is invalid or expired.");
-    playerId = authData.user.id;
+    if (authError || !authData.user) {
+      if (payload.action !== "list_players") return fail(401, "Access token is invalid or expired.");
+    } else {
+      playerId = authData.user.id;
+    }
   } else if (payload.action !== "list_players") {
     return fail(401, "A valid Bearer access token is required.");
+  }
+
+  if (playerId === null && payload.action !== "list_players") {
+    return fail(401, "Sign in to use this multiplayer action.");
   }
 
   const admin = createClient(url, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   try {
-    return await handleAction(admin, playerId, payload.action, payload);
+    return await handleAction(admin, playerId ?? "", payload.action, payload);
   } catch (error) {
     if (error instanceof Error) return fail(400, error.message);
     console.error("unexpected multiplayer error", error);
