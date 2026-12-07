@@ -6,7 +6,7 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Node tooling (there are currently no npm dependencies)
+# Node development tooling
 node_modules/
 .npm/
 

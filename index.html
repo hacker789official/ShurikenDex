@@ -1461,7 +1461,7 @@ Game Guide
             </div>
             <button id="online-close-button" type="button" class="online-action" aria-label="Close online multiplayer panel">Close</button>
         </div>
-        <p class="online-config-note"><strong>Configuration/status:</strong> Email magic links require the deployed site URL to be allowed in Supabase Authentication → URL Configuration (Site URL and Redirect URLs). The backend is deployed; online rooms currently use the test-only <code>minimal-v1</code> ruleset, not the full exploration combat engine. Your offline save remains local.</p>
+        <p class="online-config-note"><strong>Configuration/status:</strong> Email magic links require the deployed site URL to be allowed in Supabase Authentication → URL Configuration (Site URL and Redirect URLs). New profile-visibility and presence behavior requires the latest database migrations and <code>multiplayer</code> Edge Function deployment. Online rooms use the test-only <code>minimal-v1</code> ruleset, not the full exploration combat engine. Your offline save remains local.</p>
         <div id="online-unauthenticated">
             <form id="online-login-form">
                 <label for="online-email">Email address</label>
@@ -1479,10 +1479,18 @@ Game Guide
                 <button id="online-refresh-button" class="online-action" type="button">Refresh online lists</button>
                 <button id="online-publish-button" class="online-action" type="button">Publish selected preview team</button>
             </div>
+            <div id="online-profile-controls" class="online-profile-controls" hidden>
+                <label class="online-visibility-toggle" for="online-profile-public">
+                    <input id="online-profile-public" type="checkbox" aria-describedby="online-profile-visibility-note" disabled>
+                    List my profile publicly
+                </label>
+                <p id="online-profile-visibility-note" class="online-help">Private profiles are omitted from the player directory and do not share last-seen status.</p>
+            </div>
         </div>
         <div class="online-columns">
             <section aria-labelledby="online-players-title">
                 <h2 id="online-players-title">Public players</h2>
+                <p class="online-help">Online status updates while a player keeps this panel open. Private profiles are hidden.</p>
                 <div id="online-players" class="online-list"><p class="online-empty">Loading public players…</p></div>
             </section>
             <section aria-labelledby="online-inbox-title">

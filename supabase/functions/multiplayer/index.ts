@@ -4,6 +4,8 @@ import {
   validateChallengeInput,
   validateChallengeResponse,
   validateListInput,
+  validatePresenceSession,
+  validateProfileVisibility,
   validateTeamInput,
   type BattleActionInput,
   type ChallengeInput,
@@ -184,6 +186,44 @@ async function handleAction(
   action: string,
   payload: JsonObject,
 ): Promise<Response> {
+  if (action === "get_profile_visibility") {
+    const { data, error } = await admin.from("players")
+      .select("profile_visibility")
+      .eq("id", playerId)
+      .maybeSingle();
+    if (error) return databaseError(error);
+    if (!data) return fail(404, "Player profile not found.");
+    return response(200, { profile_visibility: data.profile_visibility });
+  }
+
+  if (action === "set_profile_visibility") {
+    const visibility = validateProfileVisibility(payload);
+    const { data, error } = await admin.from("players")
+      .update({ profile_visibility: visibility })
+      .eq("id", playerId)
+      .select("profile_visibility")
+      .maybeSingle();
+    if (error) return databaseError(error);
+    if (!data) return fail(404, "Player profile not found.");
+    return response(200, { profile_visibility: data.profile_visibility });
+  }
+
+  if (action === "presence_heartbeat" || action === "presence_leave") {
+    const { session_id } = validatePresenceSession(payload);
+    const { data, error } = await admin.rpc("set_player_presence", {
+      p_player_id: playerId,
+      p_session_id: session_id,
+      p_online: action === "presence_heartbeat",
+    });
+    if (error) return databaseError(error);
+    const presence = Array.isArray(data) ? data[0] : null;
+    return response(200, {
+      online: action === "presence_heartbeat",
+      last_seen_at: presence?.last_seen_at ?? null,
+      online_until: presence?.online_until ?? null,
+    });
+  }
+
   if (action === "publish_team") {
     const team = validateTeamInput(payload.team);
     return await publishTeam(admin, playerId, team);

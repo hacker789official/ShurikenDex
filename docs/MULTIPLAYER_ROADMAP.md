@@ -1,14 +1,15 @@
 # ShurikenDex multiplayer roadmap
 
-Multiplayer remains experimental and opt-in. Offline play and `gameData` stay separate and available. The live database migration and Edge Function are deployed, and the client now contains a server-backed battle room; the real-inbox confirmation/callback test passed, but release readiness is still blocked on UI-level restored-session and valid-token checks plus two-account end-to-end testing.
+Multiplayer remains experimental and opt-in. Offline play and `gameData` stay separate and available. The presence database/API backend is deployed; the frontend release is included with this change. Release readiness remains blocked on production UI smoke checks and two-account end-to-end testing.
 
 ## Current state
 
-- Supabase migration `20261207021301` (`shurikendex_server_multiplayer_api`) is applied to project `nkrivafzcvsvwobniqow`; the repository migration filename matches the remote history.
-- Edge Function `multiplayer` v4 is active. It verifies bearer tokens inside the handler; public-directory requests are accepted without a user session, including the publishable-key Bearer header used by the browser client.
+- Supabase migration `20261207021301` (`shurikendex_server_multiplayer_api`) and presence migration `20261207131753` (`shurikendex_player_presence`) are applied to project `nkrivafzcvsvwobniqow`; repository filenames match the remote migration history.
+- Edge Function `multiplayer` v5 is active. It verifies bearer tokens inside the handler; public-directory requests are accepted without a user session, including the publishable-key Bearer header used by the browser client.
 - Smoke checks: `list_players` returned HTTP 200 both without Authorization and with the publishable-key Bearer header; protected `list_teams` without a session and `list_battles` with an invalid token returned HTTP 401. Auth has email/signup enabled and auto-confirm disabled. Site URL is `https://shurikendex.vercel.app`, and the exact callback `https://shurikendex.vercel.app/` is allowlisted. The Vercel site returns HTTP 200 and serves the battle-room markup and client script; email uses Supabase's default sender (no custom SMTP).
 - The client has magic-link request/session restoration, private team snapshot publication, player browsing, challenge inbox/outbox, and an online battle-room panel with HP, turn ownership, revisioned Strike/Brace actions, a five-second foreground poll, and refresh after actions/reconnect.
-- A real inbox received the Supabase confirmation email; following its link returned to the Vercel root, and Supabase records the email as confirmed with a sign-in timestamp. The online panel's restored signed-in view and a valid-token protected API request have not yet been verified. No second account exists for challenge acceptance, stale-revision, or two-device reconnect verification.
+- The presence UI adds a private-by-default public-profile toggle, per-tab 20-second heartbeat, 60-second online lease, and last-seen labels. The database migration and Edge Function v5 are live; the Vercel deployment will be checked after the frontend release.
+- A real inbox received the Supabase confirmation email; following its link returned to the Vercel root, and Supabase records the email as confirmed with a sign-in timestamp. The online panel's restored signed-in view and a valid-token protected API request have not yet been verified. The two-account local Playwright script is checked in but cannot run in this environment because Docker/Podman is unavailable; no second account exists for challenge acceptance, stale-revision, or two-device reconnect verification.
 - Online combat is still the small deterministic `minimal-v1` subset: 100 HP each, Strike (20 damage or 10 into a one-use guard), Brace, alternating turns, and no rewards. This is not full PvE combat parity.
 
 ## Next feature set, prioritized for release

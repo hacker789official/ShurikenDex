@@ -139,3 +139,16 @@ export function validateListInput(value: unknown): ListInput {
   }
   return { limit, query, ...(status === undefined ? {} : { status }) };
 }
+
+export function validateProfileVisibility(value: unknown): "private" | "public" {
+  const input = requireObject(value, "profile visibility request");
+  if (input.visibility !== "private" && input.visibility !== "public") {
+    throw new Error("visibility must be private or public.");
+  }
+  return input.visibility;
+}
+
+export function validatePresenceSession(value: unknown): { session_id: string } {
+  const input = requireObject(value, "presence request");
+  return { session_id: requireUuid(input.session_id, "session_id") };
+}

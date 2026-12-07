@@ -2,8 +2,10 @@
 (function () {
   "use strict";
 
-  var SUPABASE_URL = "https://nkrivafzcvsvwobniqow.supabase.co";
-  var SUPABASE_PUBLISHABLE_KEY = "sb_publishable_ed5vXYsTd5mlghpjg1_jMA_7okxd5nZ";
+  // Playwright may inject local Supabase settings before the app loads. Never
+  // ship a service-role key here; production falls back to the public key below.
+  var SUPABASE_URL = window.SHURIKENDEX_SUPABASE_URL || "https://nkrivafzcvsvwobniqow.supabase.co";
+  var SUPABASE_PUBLISHABLE_KEY = window.SHURIKENDEX_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_ed5vXYsTd5mlghpjg1_jMA_7okxd5nZ";
   var FUNCTION_NAME = "multiplayer";
   var client = null;
   var currentUser = null;
@@ -12,6 +14,12 @@
   var panelWasOpen = false;
   var battleActionPending = new Set();
   var battlePollTimer = null;
+  var presenceTimer = null;
+  var presenceSessionId = null;
+  var presenceRequestPending = false;
+  var presenceRequestPromise = null;
+  var profileVisibility = "private";
+  var profileVisibilityLoaded = false;
 
   function byId(id) { return document.getElementById(id); }
 
@@ -30,7 +38,7 @@
 
   function setBusy(value) {
     busy = value;
-    ["online-login-button", "online-logout-button", "online-refresh-button", "online-publish-button"].forEach(function (id) {
+    ["online-login-button", "online-logout-button", "online-refresh-button", "online-publish-button", "online-profile-public"].forEach(function (id) {
       var button = byId(id);
       if (button) button.disabled = value || (id === "online-logout-button" && !currentUser);
     });
@@ -41,6 +49,12 @@
     byId("online-authenticated").hidden = !signedIn;
     byId("online-unauthenticated").hidden = signedIn;
     byId("online-user-email").textContent = signedIn ? safeText(currentUser.email, "Signed in", 254) : "";
+    byId("online-profile-controls").hidden = !signedIn;
+    byId("online-profile-public").checked = signedIn && profileVisibility === "public";
+    byId("online-profile-public").disabled = !signedIn || busy || !profileVisibilityLoaded;
+    byId("online-profile-visibility-note").textContent = profileVisibility === "public"
+      ? "Your public profile appears in the directory and shares your online/last-seen status."
+      : "Private profiles are omitted from the player directory and do not share last-seen status.";
     byId("online-logout-button").disabled = !signedIn || busy;
     byId("online-publish-button").disabled = !signedIn || busy;
     byId("online-refresh-button").disabled = busy;
@@ -97,6 +111,19 @@
     return [];
   }
 
+  function formatLastSeen(value, isOnline) {
+    if (isOnline) return "Online now";
+    if (typeof value !== "string") return "Last seen unknown";
+    var timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp)) return "Last seen unknown";
+    var seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+    if (seconds < 60) return "Last seen just now";
+    if (seconds < 3600) return "Last seen " + Math.floor(seconds / 60) + " min ago";
+    if (seconds < 86400) return "Last seen " + Math.floor(seconds / 3600) + " hr ago";
+    if (seconds < 604800) return "Last seen " + Math.floor(seconds / 86400) + " days ago";
+    return "Last seen on " + new Date(timestamp).toLocaleDateString();
+  }
+
   function renderPlayers(data) {
     var players = getArray(data, ["players", "results", "data"]);
     var root = listContainer("online-players");
@@ -110,6 +137,15 @@
       var title = safeText(player.display_name, safeText(player.handle, "Player", 60), 60);
       var detail = player.handle && player.display_name ? "@" + safeText(player.handle, "", 40) : "";
       var card = entryCard(title, detail);
+      card.classList.add("online-player-card");
+      if (id) card.dataset.playerId = id;
+      var isOnline = player.online_now === true;
+      var presence = document.createElement("span");
+      presence.className = "online-presence";
+      presence.dataset.online = String(isOnline);
+      presence.setAttribute("aria-label", formatLastSeen(player.last_seen_at, isOnline));
+      presence.textContent = formatLastSeen(player.last_seen_at, isOnline);
+      card.appendChild(presence);
       if (id && currentUser && id !== currentUser.id) {
         var challengeButton = document.createElement("button");
         challengeButton.type = "button";
@@ -272,6 +308,14 @@
     });
   }
 
+  function refreshPlayerDirectory() {
+    if (!navigator.onLine || !client) return Promise.resolve();
+    return callFunction("list_players", { limit: 50 }, false).then(renderPlayers).catch(function (error) {
+      setListMessage("online-players", "Could not load public players.");
+      setStatus("Player directory unavailable: " + safeText(error.message, "request failed", 180), "error");
+    });
+  }
+
   function refreshOnline() {
     if (!navigator.onLine) {
       setStatus("Offline — online features are unavailable. Your local game and gameData save are unchanged.", "warning");
@@ -286,10 +330,7 @@
       return;
     }
     setStatus(currentUser ? "Loading players and challenges…" : "Loading public players…", "loading");
-    callFunction("list_players", { limit: 50 }, false).then(renderPlayers).catch(function (error) {
-      setListMessage("online-players", "Could not load public players.");
-      setStatus("Player directory unavailable: " + safeText(error.message, "request failed", 180), "error");
-    });
+    refreshPlayerDirectory();
     if (!currentUser) {
       setListMessage("online-inbox", "Sign in to view your inbox.");
       setListMessage("online-outbox", "Sign in to view sent challenges.");
@@ -305,7 +346,7 @@
       var challenges = getArray(data, ["challenges"]);
       renderChallengeGroup("online-inbox", challenges.filter(function (item) { return item.opponent_id === currentUser.id; }), "incoming");
       renderChallengeGroup("online-outbox", challenges.filter(function (item) { return item.challenger_id === currentUser.id; }), "outgoing");
-      setStatus("Online as " + safeText(currentUser.email, "player", 254), "success");
+      setStatus("Signed in as " + safeText(currentUser.email, "player", 254), "success");
     }).catch(function (error) {
       setListMessage("online-inbox", "Could not load your challenge inbox.");
       setListMessage("online-outbox", "Could not load your sent challenges.");
@@ -398,14 +439,146 @@
     });
   }
 
+  function loadProfileVisibility(userId) {
+    profileVisibilityLoaded = false;
+    profileVisibility = "private";
+    showSession();
+    callFunction("get_profile_visibility", {}, true).then(function (data) {
+      if (!currentUser || currentUser.id !== userId) return;
+      profileVisibility = data.profile_visibility === "public" ? "public" : "private";
+      profileVisibilityLoaded = true;
+      showSession();
+    }).catch(function (error) {
+      if (!currentUser || currentUser.id !== userId) return;
+      setStatus("Could not load profile privacy: " + safeText(error.message, "request failed", 180), "warning");
+      showSession();
+    });
+  }
+
+  function setProfileVisibility(visibility) {
+    if (!currentUser || busy || !profileVisibilityLoaded) return;
+    var previous = profileVisibility;
+    var next = visibility === "public" ? "public" : "private";
+    byId("online-profile-public").checked = next === "public";
+    setBusy(true);
+    setStatus(next === "public" ? "Making your profile public…" : "Making your profile private…", "loading");
+    callFunction("set_profile_visibility", { visibility: next }, true).then(function (data) {
+      profileVisibility = data.profile_visibility === "public" ? "public" : "private";
+      profileVisibilityLoaded = true;
+      setStatus(profileVisibility === "public"
+        ? "Your profile is public and can appear in the player directory."
+        : "Your profile is private and hidden from the player directory.", "success");
+      return refreshPlayerDirectory();
+    }).catch(function (error) {
+      profileVisibility = previous;
+      byId("online-profile-public").checked = previous === "public";
+      setStatus("Could not update profile privacy: " + safeText(error.message, "request failed", 180), "error");
+    }).finally(function () {
+      setBusy(false);
+      showSession();
+    });
+  }
+
+  function getPresenceSessionId() {
+    if (presenceSessionId) return presenceSessionId;
+    var key = "shurikendex.online.presence-session";
+    var uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    try {
+      var stored = window.sessionStorage.getItem(key);
+      if (stored && uuidPattern.test(stored)) {
+        presenceSessionId = stored;
+        return presenceSessionId;
+      }
+    } catch (_error) { /* Session storage may be unavailable in a restricted context. */ }
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      presenceSessionId = window.crypto.randomUUID();
+    } else if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+      var bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      var hex = Array.prototype.map.call(bytes, function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
+      presenceSessionId = hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+    } else {
+      throw new Error("A secure browser random-number generator is required for presence.");
+    }
+    try { window.sessionStorage.setItem(key, presenceSessionId); } catch (_error) { /* Memory-only session is still valid. */ }
+    return presenceSessionId;
+  }
+
+  function sendPresence(online) {
+    if (!currentUser || !navigator.onLine) return Promise.resolve();
+    var action = online ? "presence_heartbeat" : "presence_leave";
+    try {
+      return callFunction(action, { session_id: getPresenceSessionId() }, true);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  function heartbeatPresence() {
+    if (presenceRequestPending || !currentUser || !panelWasOpen || document.visibilityState === "hidden") return;
+    presenceRequestPending = true;
+    presenceRequestPromise = sendPresence(true).then(refreshPlayerDirectory).catch(function (error) {
+      setStatus("Presence update failed: " + safeText(error.message, "request failed", 180), "warning");
+    }).finally(function () {
+      presenceRequestPending = false;
+      presenceRequestPromise = null;
+    });
+  }
+
+  function leavePresence() {
+    var pending = presenceRequestPromise || Promise.resolve();
+    return pending.catch(function () { /* Continue to expire the lease if a heartbeat failed. */ })
+      .then(function () { return sendPresence(false); });
+  }
+
+  function stopPresenceHeartbeat(markOffline) {
+    if (presenceTimer) window.clearInterval(presenceTimer);
+    presenceTimer = null;
+    if (markOffline && currentUser && navigator.onLine) {
+      leavePresence().then(refreshPlayerDirectory).catch(function () { /* The lease expires automatically if offline. */ });
+    }
+  }
+
+  function syncPresenceHeartbeat() {
+    if (presenceTimer) window.clearInterval(presenceTimer);
+    presenceTimer = null;
+    if (!currentUser || !panelWasOpen || !navigator.onLine || document.visibilityState === "hidden") return;
+    heartbeatPresence();
+    presenceTimer = window.setInterval(heartbeatPresence, 20000);
+  }
+
+  function updateSessionUser(user) {
+    var previousId = currentUser && currentUser.id;
+    currentUser = user || null;
+    var nextId = currentUser && currentUser.id;
+    if (nextId !== previousId) {
+      profileVisibility = "private";
+      profileVisibilityLoaded = false;
+      if (currentUser) loadProfileVisibility(currentUser.id);
+    }
+    if (!currentUser) {
+      profileVisibility = "private";
+      profileVisibilityLoaded = false;
+      stopPresenceHeartbeat(false);
+    }
+    showSession();
+    if (panelWasOpen) {
+      refreshOnline();
+      syncPresenceHeartbeat();
+    }
+  }
+
   function openPanel() {
     var panel = byId("online-panel");
     panel.hidden = false;
     panelWasOpen = true;
     document.body.classList.add("online-panel-open");
-    byId("online-email").focus();
+    if (!currentUser) byId("online-email").focus();
     showSession();
     refreshOnline();
+    syncPresenceHeartbeat();
     if (!battlePollTimer) {
       battlePollTimer = window.setInterval(function () {
         if (panelWasOpen && currentUser && navigator.onLine && document.visibilityState !== "hidden") refreshBattleList();
@@ -414,6 +587,7 @@
   }
 
   function closePanel() {
+    stopPresenceHeartbeat(true);
     byId("online-panel").hidden = true;
     panelWasOpen = false;
     document.body.classList.remove("online-panel-open");
@@ -426,6 +600,9 @@
   byId("online-close-button").addEventListener("click", closePanel);
   byId("online-refresh-button").addEventListener("click", refreshOnline);
   byId("online-publish-button").addEventListener("click", publishTeam);
+  byId("online-profile-public").addEventListener("change", function (event) {
+    setProfileVisibility(event.currentTarget.checked ? "public" : "private");
+  });
   byId("online-login-form").addEventListener("submit", function (event) {
     event.preventDefault();
     if (!client || !navigator.onLine) {
@@ -452,7 +629,9 @@
   byId("online-logout-button").addEventListener("click", function () {
     if (!client || busy) return;
     setBusy(true);
-    client.auth.signOut().then(function (result) {
+    leavePresence().catch(function () { /* The server lease expires automatically if offline. */ }).then(function () {
+      return client.auth.signOut();
+    }).then(function (result) {
       if (result.error) throw result.error;
       setStatus("Signed out. Your offline save was not changed.", "info");
     }).catch(function (error) {
@@ -471,23 +650,32 @@
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
   });
-  window.addEventListener("online", function () { if (panelWasOpen) refreshOnline(); });
-  window.addEventListener("offline", function () { if (panelWasOpen) refreshOnline(); });
+  document.addEventListener("visibilitychange", function () {
+    if (!panelWasOpen || !currentUser) return;
+    if (document.visibilityState === "hidden") stopPresenceHeartbeat(true);
+    else { refreshOnline(); syncPresenceHeartbeat(); }
+  });
+  window.addEventListener("online", function () {
+    if (panelWasOpen) {
+      refreshOnline();
+      syncPresenceHeartbeat();
+    }
+  });
+  window.addEventListener("offline", function () {
+    stopPresenceHeartbeat(false);
+    if (panelWasOpen) refreshOnline();
+  });
 
   if (window.supabase && typeof window.supabase.createClient === "function") {
     client = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
     });
     client.auth.onAuthStateChange(function (_event, session) {
-      currentUser = session && session.user ? session.user : null;
-      showSession();
-      if (panelWasOpen) refreshOnline();
+      updateSessionUser(session && session.user ? session.user : null);
     });
     client.auth.getSession().then(function (result) {
       if (result.error) throw result.error;
-      currentUser = result.data && result.data.session ? result.data.session.user : null;
-      showSession();
-      if (panelWasOpen) refreshOnline();
+      updateSessionUser(result.data && result.data.session ? result.data.session.user : null);
     }).catch(function (error) {
       setStatus("Could not restore sign-in session: " + safeText(error.message, "session unavailable", 180), "error");
       showSession();

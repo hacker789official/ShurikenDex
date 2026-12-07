@@ -6,6 +6,8 @@ import {
   validateChallengeInput,
   validateChallengeResponse,
   validateListInput,
+  validatePresenceSession,
+  validateProfileVisibility,
   validateTeamInput,
 } from "./logic.ts";
 
@@ -88,4 +90,25 @@ test("migration leaves participant read policies and locks mutation RPCs to serv
   assert.match(sql, /set state = v_next_state, revision = revision \+ 1/i);
   assert.match(sql, /where battle_id = p_battle_id and revision = p_expected_revision/i);
   assert.match(sql, /grant execute on function public\.apply_battle_action\(uuid, uuid, bigint, text\) to service_role/i);
+});
+
+test("profile visibility and presence inputs accept only bounded supported values", () => {
+  const SESSION_ID = "3f4adf74-a4aa-4e50-aadc-8d0edbb171ae";
+  assert.equal(validateProfileVisibility({ visibility: "public" }), "public");
+  assert.equal(validateProfileVisibility({ visibility: "private" }), "private");
+  assert.throws(() => validateProfileVisibility({ visibility: "friends" }), /visibility/);
+  assert.deepEqual(validatePresenceSession({ session_id: SESSION_ID }), { session_id: SESSION_ID });
+  assert.throws(() => validatePresenceSession({ session_id: "not-a-uuid" }), /UUID/);
+  assert.throws(() => validatePresenceSession({}), /UUID/);
+});
+
+test("presence migration keeps session rows server-only and directory filters private profiles", async () => {
+  const sql = await readFile(new URL("../../migrations/20261207131753_shurikendex_player_presence.sql", import.meta.url), "utf8");
+  assert.match(sql, /alter table public\.player_presence enable row level security/i);
+  assert.match(sql, /revoke all on public\.player_presence from public, anon, authenticated/i);
+  assert.match(sql, /auth\.role\(\) is distinct from 'service_role'/i);
+  assert.match(sql, /p\.profile_visibility = 'public'/i);
+  assert.match(sql, /bool_or\(pp\.online_until > statement_timestamp\(\)\)/i);
+  assert.match(sql, /max\(pp\.last_seen_at\) filter/i);
+  assert.match(sql, /pp\.last_seen_at >= statement_timestamp\(\) - interval '30 days'/i);
 });
