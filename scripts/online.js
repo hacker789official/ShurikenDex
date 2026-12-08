@@ -89,6 +89,18 @@
     return card;
   }
 
+  function functionErrorMessage(error) {
+    var fallback = safeText(error && error.message, "The online request failed.", 300);
+    var context = error && error.context;
+    if (!context || typeof context.json !== "function") return Promise.resolve(fallback);
+    var response = typeof context.clone === "function" ? context.clone() : context;
+    return response.json().then(function (body) {
+      return safeText(body && body.error, fallback, 300);
+    }).catch(function () {
+      return fallback;
+    });
+  }
+
   function callFunction(action, payload, requiresLogin) {
     if (!client) return Promise.reject(new Error("Supabase client library is unavailable."));
     if (!navigator.onLine) return Promise.reject(new Error("You are offline. Online actions are paused."));
@@ -96,7 +108,11 @@
     return client.functions.invoke(FUNCTION_NAME, {
       body: Object.assign({ action: action }, payload || {})
     }).then(function (result) {
-      if (result.error) throw result.error;
+      if (result.error) {
+        return functionErrorMessage(result.error).then(function (message) {
+          throw new Error(message);
+        });
+      }
       var data = result.data;
       if (data && data.error) throw new Error(safeText(data.error, "The server rejected the request.", 300));
       return data || {};

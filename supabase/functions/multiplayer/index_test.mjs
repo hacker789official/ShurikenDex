@@ -92,6 +92,20 @@ test("migration leaves participant read policies and locks mutation RPCs to serv
   assert.match(sql, /grant execute on function public\.apply_battle_action\(uuid, uuid, bigint, text\) to service_role/i);
 });
 
+test("challenge snapshots are private, persisted on creation, and used safely on acceptance", async () => {
+  const sql = await readFile(new URL("../../migrations/20261208103736_shurikendex_challenge_team_snapshots.sql", import.meta.url), "utf8");
+  assert.match(sql, /create table public\.battle_challenge_snapshots/i);
+  assert.match(sql, /alter table public\.battle_challenge_snapshots enable row level security/i);
+  assert.match(sql, /revoke all on public\.battle_challenge_snapshots from public, anon, authenticated/i);
+  assert.match(sql, /insert into public\.battle_challenge_snapshots[\s\S]*?p_challenger_team_snapshot/i);
+  assert.match(sql, /select challenger_team_snapshot into v_challenger_team_snapshot[\s\S]*?from public\.battle_challenge_snapshots/i);
+  assert.match(sql, /v_challenger_team_snapshot, p_opponent_team_snapshot/i);
+  assert.match(sql, /ask the sender to send a new challenge/i);
+  assert.doesNotMatch(sql, /v_challenge\.challenger_team_snapshot/i);
+  assert.match(sql, /grant execute on function public\.create_battle_challenge\(uuid, uuid, jsonb\)\s+to service_role/i);
+  assert.match(sql, /grant execute on function public\.respond_battle_challenge\(uuid, uuid, text, jsonb\)\s+to service_role/i);
+});
+
 test("profile visibility and presence inputs accept only bounded supported values", () => {
   const SESSION_ID = "3f4adf74-a4aa-4e50-aadc-8d0edbb171ae";
   assert.equal(validateProfileVisibility({ visibility: "public" }), "public");
