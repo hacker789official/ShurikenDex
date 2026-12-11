@@ -1,14 +1,12 @@
 # ShurikenDex
 
-**ShurikenDex** — a browser-based creature collection and expedition game.
-
-ShurikenDex is a static HTML/CSS/JavaScript browser game that preserves offline play and local saves while adding an opt-in Supabase multiplayer layer. Online authentication, private team snapshot sync, public-player browsing, and challenge management are implemented in the client; a minimal trusted server combat subset is defined in the Edge Function and SQL migration.
+**ShurikenDex** is a browser-based creature collection and expedition game. Offline play remains available, and multiplayer is an opt-in Supabase layer.
 
 > **Unofficial fan project.** Pokémon and related characters, names, and marks belong to their respective owners. See [Licensing and asset attribution](docs/LICENSING.md) before reusing or redistributing anything from this repository.
 
-## Play the current game locally
+## Play locally
 
-A modern browser is sufficient to play. Serving over HTTP is recommended instead of opening `index.html` as a `file://` URL.
+A modern browser is sufficient. Serve the project over HTTP rather than opening `index.html` as a `file://` URL.
 
 ```bash
 git clone https://github.com/hacker789official/ShurikenDex.git
@@ -16,35 +14,35 @@ cd ShurikenDex
 python3 -m http.server 8000
 ```
 
-Open <http://localhost:8000>. Stop the server with `Ctrl+C`.
+Open <http://localhost:8000>. Stop the server with `Ctrl+C`. If npm is installed, `npm start` runs the same static server without installing dependencies.
 
-Or use the convenience command below if npm is installed. It installs no dependencies:
+## Game features
 
-```bash
-npm start
-```
+The browser client includes a creature collection and searchable Pokédex, team management, training and exploration battles, items and shops, customization, and import/export of local save data. Training now advances at most one wave per faint and reports completion and rewards once after the final wave.
 
-## Current game features
+Progress is stored locally in the browser profile and site origin. Online accounts do not back up or synchronize `localStorage.gameData`.
 
-The existing client includes a creature collection and searchable Pokédex, team management, training and exploration battles, items and shops, customization, and import/export of local save data. The current game stores progress only in the browser profile and site origin.
+## Multiplayer status
 
-Admin and cheat tools are hidden unless unlocked for the current page session. The passcode is bundled in the browser JavaScript and is only a convenience lock for local tools; it is not authentication and must not protect online accounts, currency, or battle outcomes.
+The experimental, opt-in Online panel supports Supabase email-link sign-in, private-by-default profiles, public-player discovery, presence and last-seen status, team snapshots, challenge invitations, friend requests, and private direct messages between accepted friends. Messages and social lists use bounded, cursor-based pagination.
 
-## Multiplayer direction
+The deployed `multiplayer` Edge Function is version 6. Production migration history is aligned with the repository at `20261210081950` (social features) and `20261210082025` (automatic VS battles). Smoke tests returned HTTP 200 for the public player directory and HTTP 401 for a protected request without a user session. Gateway JWT verification remains disabled so the public directory can be called; protected routes validate the Supabase user token inside the function.
 
-An experimental Supabase-backed multiplayer layer is under release testing. The client contains magic-link sign-in and session restoration, opt-in public-player browsing, team snapshots, challenges, and minimal turn-based battle rooms. A real confirmation email and production callback were tested successfully; the Online panel's restored-session/valid-token path and two-account E2E still need verification. Online battles do not use the full exploration combat engine, and account balances/rewards are not shipped. See the [multiplayer release roadmap](docs/MULTIPLAYER_ROADMAP.md), [target architecture](docs/ONLINE_MULTIPLAYER_PLAN.md), [online client integration](docs/ONLINE_CLIENT.md), [Supabase server notes](supabase/README.md), and the conceptual [routes and field events design](docs/ROUTES_AND_EVENTS_DESIGN.md).
+The public directory returns profile fields such as bio and avatar URL. Balance fields are exposed only when a player enables `show_balances`, which defaults to false. Opted-in public profiles remain listed even after going offline; stale last-seen timestamps are suppressed.
 
-**Multiplayer is experimental.** The server API migration and Edge Function v4 are deployed. The public directory returns HTTP 200 both with no Authorization header and with the browser client's publishable-key Bearer header; protected actions return HTTP 401 without a session or with an invalid token. The client has a battle room with server revision refresh, action controls, and reconnect polling. A real confirmation email and production callback were verified; the Online panel's restored-session/valid-token path and two-account challenge/battle test remain pending. Online battles still use the proof-of-boundary `minimal-v1` ruleset, not the full exploration combat engine. No real-money payments or purchase flow are part of the current scope.
+Accepted challenges run **automatic combat at a simulated fixed 2,000 ms cadence** when a participant requests a battle refresh. There is no always-on server timer. Each request processes up to one hour of elapsed combat, and later requests catch up any remaining backlog. Pokémon Speed does not determine move timing. The server owns battle snapshots, state, outcomes, and seeded randomness. The versioned `shurikendex-vs-fixed-v1` ruleset uses a generated species/move catalog, ShurikenDex's type chart, stat-star damage, STAB, and a curated subset of status and stat-stage effects. It is not full exploration-battle parity. Abilities, held items, weather, fields, and several legacy move effects are not supported. Battles are casual and unranked, and they grant no rewards. Submitted levels and IVs are bounded but are not verified against server-owned progression.
 
-Supabase migration version `20261206181237` created seven public tables; follow-up migration `20261206181541` added four foreign-key indexes. All seven tables have row-level security enabled and are currently empty. See [Supabase schema setup](supabase/README.md) for the table access model and post-migration diagnostics.
+The local two-account Playwright test is checked in at `tests/e2e/online-presence.spec.mjs`. It was not run in the release validation environment because Docker and Podman were unavailable. See the [multiplayer roadmap](docs/MULTIPLAYER_ROADMAP.md), [online client contract](docs/ONLINE_CLIENT.md), and [Supabase setup](supabase/README.md) for implementation details and limits.
 
 ## Repository checks
 
 ```bash
+npm test
 npm run check
+npx --yes deno check supabase/functions/multiplayer/index.ts
 ```
 
-The check validates local HTML/CSS asset references and parses JavaScript with Node.js. GitHub Actions runs the same check for pushes and pull requests. No npm packages are required.
+The Node test suite covers social validation and access rules, automatic battle cadence and state, and Training faint/reward behavior. The repository checker validates JavaScript syntax and local/external HTML and CSS references. No npm packages are required for the game itself.
 
 ## Project map
 
@@ -52,20 +50,18 @@ The check validates local HTML/CSS asset references and parses JavaScript with N
 .
 ├── index.html                 # Game shell and ordered script loading
 ├── styles.css                 # Layout, themes, and responsive styling
-├── scripts/                   # Gameplay, data dictionaries, and bundled libraries
-│   └── PR/                    # Additional features and update checker
+├── scripts/                   # Gameplay, catalogs, and online client
 ├── img/                       # Game artwork and other visual assets
-├── font/                      # Bundled typefaces
-├── docs/                      # Architecture, data, licensing, and online-game plan
-├── supabase/                  # Versioned database migrations and setup notes
+├── docs/                      # Architecture, privacy, licensing, and multiplayer docs
+├── supabase/                  # Versioned migrations and Edge Function
 └── .github/                   # CI and issue/PR templates
 ```
 
-Read [Architecture](docs/ARCHITECTURE.md), [Save data and privacy](docs/DATA_AND_PRIVACY.md), [Licensing and asset attribution](docs/LICENSING.md), and [Supabase schema setup](supabase/README.md). Contributor guidance is in [CONTRIBUTING.md](CONTRIBUTING.md).
+Read [Architecture](docs/ARCHITECTURE.md), [Save data and privacy](docs/DATA_AND_PRIVACY.md), [Licensing and asset attribution](docs/LICENSING.md), and [Supabase setup](supabase/README.md). Contributor guidance is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Save data
 
-Progress is currently kept in browser `localStorage` under the `gameData` key. Use the in-game **Settings → Export Data** option to back up progress before clearing browser data or moving to another device. The planned multiplayer account system is not yet connected to local saves; do not assume an online backup or synchronization exists. See [Save data and privacy](docs/DATA_AND_PRIVACY.md).
+Progress is stored in browser `localStorage` under the `gameData` key. Use **Settings → Export Data** to back up progress before clearing browser data or moving to another device. Online identity, teams, friends, messages, and battles do not synchronize the offline save.
 
 ## License and ownership
 

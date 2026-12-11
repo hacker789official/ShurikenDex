@@ -155,11 +155,15 @@ let wildLevel = 0
 let currentTrainerSlot = 1
 
 let currentTrainingWave = 0
+let wildDefeatResolved = false
+let trainingRunSucceeded = false
+let trainingEffectsGranted = false
 
 function setWildPkmn(){
 
     barProgressWild = 0
     exploreCombatWildTurn = 1  
+    wildDefeatResolved = false
 
     if (saved.currentArea == undefined) return
 
@@ -270,7 +274,16 @@ function setWildPkmn(){
 
 
 
-    if (currentTrainingWave<=0) {  applyTrainingEffects(); leaveCombat(); setTrainingMenu(); return }
+    if (TrainingBattleRules.shouldAwardTrainingEffects(currentTrainingWave)) {
+        if (!trainingEffectsGranted) {
+            trainingEffectsGranted = true
+            trainingRunSucceeded = true
+            applyTrainingEffects()
+        }
+        leaveCombat()
+        setTrainingMenu()
+        return
+    }
 
 
 
@@ -1193,7 +1206,11 @@ function leaveCombat(){
     if (noItems) document.getElementById("area-end-item-list").style.display = "none"
     if (noItems && noPkmn) {
         document.getElementById("area-end-item-title").innerHTML = "No new items or Pokemon :("
-        if (saved.currentArea == areas.training.id) document.getElementById("area-end-item-title").innerHTML = `<div style="display:flex; flex-direction:column; width: 100%; height:auto; justify-content:center; align-items:center; flex-shrink:0; text-align:center">Training Failed :(<br><br>Try to improve your Pokemon further:<br> <div class="genetics-overview-tags" > <div style="filter:hue-rotate(0deg)">Get better type-matching moves</div> <div style="filter:hue-rotate(0deg)">Get better moves that correctly match your stat distribution (Physical/Special)</div> <div style="filter:hue-rotate(0deg)">Use Stat Up moves that match your moves</div> <div style="filter:hue-rotate(0deg)">Unlock a Hidden Ability</div> <div style="filter:hue-rotate(0deg)">Get a better Ability</div> <div style="filter:hue-rotate(0deg)">Modify stats with Genetics</div> </div></div>`
+        if (saved.currentArea == areas.training.id && trainingRunSucceeded) {
+            document.getElementById("area-end-item-title").textContent = "Training complete!"
+        } else if (saved.currentArea == areas.training.id) {
+            document.getElementById("area-end-item-title").innerHTML = `<div style="display:flex; flex-direction:column; width: 100%; height:auto; justify-content:center; align-items:center; flex-shrink:0; text-align:center">Training Failed :(<br><br>Try to improve your Pokemon further:<br> <div class="genetics-overview-tags" > <div style="filter:hue-rotate(0deg)">Get better type-matching moves</div> <div style="filter:hue-rotate(0deg)">Get better moves that correctly match your stat distribution (Physical/Special)</div> <div style="filter:hue-rotate(0deg)">Use Stat Up moves that match your moves</div> <div style="filter:hue-rotate(0deg)">Unlock a Hidden Ability</div> <div style="filter:hue-rotate(0deg)">Get a better Ability</div> <div style="filter:hue-rotate(0deg)">Modify stats with Genetics</div> </div></div>`
+        }
         document.getElementById("area-end-item-title").style.display = "flex"
     }
 
@@ -1473,6 +1490,16 @@ for (let i = activeBars; i < hpBars.length; i++) {
 
     if (percent <= 0) { //on wild death enemy kill
 
+    if (saved.currentArea == areas.training.id) {
+        const resolution = TrainingBattleRules.resolveTrainingFoe(currentTrainingWave, wildDefeatResolved)
+        if (!resolution.resolved) return
+        wildDefeatResolved = true
+        currentTrainingWave = resolution.wavesRemaining
+    } else {
+        if (wildDefeatResolved) return
+        wildDefeatResolved = true
+    }
+
 
     if (afkSeconds>0) afkSeconds-- //account for the lack of timer respawn
     if (typeof onWildDefeated === "function") onWildDefeated() //extras.js: stats, streaks, goals
@@ -1481,7 +1508,6 @@ for (let i = activeBars; i < hpBars.length; i++) {
 
 
     if (saved.currentArea == areas.training.id) {
-    currentTrainingWave--
     document.getElementById(`training-indicator-counter`).textContent = `Remaining: ${currentTrainingWave}`
     }
 
@@ -1894,7 +1920,7 @@ function updateTeamPkmn(){
 
         if ( saved.gamemodNuzlocke == true && areas[saved.currentArea]?.type == "vs") pkmn[ team[exploreActiveMember].pkmn.id ].nuzlocked = true
 
-        switchMemberNext()
+        switchMemberNext(1, true)
 
 
         for (const slot in team) {
@@ -2094,6 +2120,8 @@ function shouldCombatStop(){
     if (wildLevel===0) return true
     if (wildPkmnHp<0) return true
     if (saved.currentArea === undefined) return true
+    const activeMember = team?.[exploreActiveMember]?.pkmn;
+    if (activeMember && pkmn[activeMember.id]?.playerHp <= 0) return true
     return false
 
 }
@@ -3923,6 +3951,11 @@ function initialiseArea(){
     if (saved.currentArea == areas.training.id &&  areas.training.tier==1) currentTrainingWave = 30
     if (saved.currentArea == areas.training.id &&  areas.training.tier==2) currentTrainingWave = 30
     if (saved.currentArea == areas.training.id &&  areas.training.tier==3) currentTrainingWave = 30
+    if (saved.currentArea == areas.training.id) {
+        trainingRunSucceeded = false
+        trainingEffectsGranted = false
+        wildDefeatResolved = false
+    }
 
     exploreActiveMember = `slot1`
 

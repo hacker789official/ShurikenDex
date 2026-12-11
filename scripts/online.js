@@ -12,8 +12,18 @@
   var remoteTeams = [];
   var busy = false;
   var panelWasOpen = false;
-  var battleActionPending = new Set();
   var battlePollTimer = null;
+  var socialPollTimer = null;
+  var socialRefreshPromise = null;
+  var socialRefreshAgain = false;
+  var socialSearchPending = false;
+  var selectedConversation = null;
+  var messageRows = [];
+  var messageCursor = null;
+  var messageHasOlder = false;
+  var messageOlderPagesLoaded = false;
+  var messagePendingOlder = false;
+  var messagePendingRefresh = false;
   var presenceTimer = null;
   var presenceSessionId = null;
   var presenceRequestPending = false;
@@ -204,28 +214,76 @@
     if (!root.children.length) setListMessage(targetId, "No " + direction + " challenges.");
   }
 
-  function addHealthRow(root, label, hp) {
-    var value = Number.isFinite(hp) ? Math.max(0, Math.min(100, Math.trunc(hp))) : 100;
+  function addHealthRow(root, label, hp, maxHp, active) {
+    var maximum = Number.isFinite(maxHp) ? Math.max(1, Math.trunc(maxHp)) : 1;
+    var current = Number.isFinite(hp) ? Math.max(0, Math.min(maximum, Math.trunc(hp))) : 0;
+    var value = Math.floor((current / maximum) * 100);
     var row = document.createElement("div");
     row.className = "online-health-row";
     var name = document.createElement("span");
-    name.textContent = label;
+    name.textContent = label + (active ? " · active" : "");
     var track = document.createElement("div");
     track.className = "online-health-track";
     track.setAttribute("role", "progressbar");
     track.setAttribute("aria-label", label + " hit points");
     track.setAttribute("aria-valuemin", "0");
-    track.setAttribute("aria-valuemax", "100");
-    track.setAttribute("aria-valuenow", String(value));
+    track.setAttribute("aria-valuemax", String(maximum));
+    track.setAttribute("aria-valuenow", String(current));
     var fill = document.createElement("div");
     fill.className = "online-health-fill";
     fill.dataset.low = value <= 25 ? "true" : "false";
     fill.style.width = value + "%";
     track.appendChild(fill);
     var amount = document.createElement("span");
-    amount.textContent = value + " HP";
+    amount.textContent = current + " / " + maximum + " HP";
     row.append(name, track, amount);
     root.appendChild(row);
+  }
+
+  function addBattleSide(root, label, side) {
+    var section = document.createElement("section");
+    section.className = "online-battle-side";
+    var heading = document.createElement("strong");
+    heading.textContent = label;
+    section.appendChild(heading);
+    if (!side || !Array.isArray(side.creatures) || !side.creatures.length) {
+      var unavailable = document.createElement("p");
+      unavailable.className = "online-help";
+      unavailable.textContent = "Team status is not available.";
+      section.appendChild(unavailable);
+    } else {
+      side.creatures.forEach(function (creature, index) {
+        if (!creature || typeof creature !== "object") return;
+        var name = safeText(creature.speciesId, "Pokémon " + String(index + 1), 100);
+        addHealthRow(section, name, Number(creature.hp), Number(creature.maxHp), index === side.activeSlot);
+      });
+    }
+    root.appendChild(section);
+  }
+
+  function battleEventText(event, battle, isChallenger) {
+    if (!event || typeof event !== "object") return "";
+    var ownSideName = isChallenger ? "left" : "right";
+    var actorSide = event.side === "left" ? "left" : event.side === "right" ? "right" : null;
+    var actorTeamName = actorSide === ownSideName ? "Your team" : "Opponent";
+    var actorSpecies = "Pokémon";
+    var publicSides = battle.state && battle.state.sides;
+    var side = actorSide && publicSides && publicSides[actorSide];
+    if (side && Array.isArray(side.creatures)) {
+      var actor = side.creatures.find(function (creature) { return creature && creature.id === event.actorId; });
+      if (actor) actorSpecies = safeText(actor.speciesId, actorSpecies, 80);
+    }
+    if (event.type === "move") {
+      var damage = Number.isFinite(event.damage) ? Math.max(0, Math.trunc(event.damage)) : 0;
+      return actorTeamName + "'s " + actorSpecies + " used " + safeText(event.moveId, "a move", 80) + " (" + damage + " damage).";
+    }
+    if (event.type === "faint") return safeText(event.creatureId, "A Pokémon", 80) + " fainted.";
+    if (event.type === "switch") return actorTeamName + " sent out " + safeText(event.creatureId, "a Pokémon", 80) + ".";
+    if (event.type === "status") return actorTeamName + " applied " + safeText(event.status, "a status", 24) + (event.applied ? "." : " (no effect).");
+    if (event.type === "stage") return actorTeamName + " changed " + safeText(event.stat, "a stat", 12) + " stage from " +
+      safeText(String(event.before), "0", 4) + " to " + safeText(String(event.after), "0", 4) + ".";
+    if (event.type === "battle_end") return event.winner === ownSideName ? "Your team won the battle." : "The battle ended.";
+    return "";
   }
 
   function renderBattles(data) {
@@ -246,22 +304,38 @@
       var card = document.createElement("article");
       card.className = "online-card online-battle-card";
       var heading = document.createElement("strong");
-      heading.textContent = "Battle room · " + opponentName;
+      heading.textContent = (battle.legacy === true ? "Archived battle · " : "Battle room · ") + opponentName;
       card.appendChild(heading);
 
       var state = battle.state && typeof battle.state === "object" ? battle.state : {};
-      addHealthRow(card, "Your team", state[ownSide + "_hp"]);
-      addHealthRow(card, opponentName, state[otherSide + "_hp"]);
+      var publicSides = state.sides && typeof state.sides === "object" ? state.sides : {};
+      var ownPublicSide = publicSides[isChallenger ? "left" : "right"];
+      var otherPublicSide = publicSides[isChallenger ? "right" : "left"];
+      if (battle.legacy === true) {
+        var legacyNote = document.createElement("p");
+        legacyNote.className = "online-help";
+        legacyNote.textContent = "This room uses retired minimal-v1 rules and is read-only. Start a new challenge to play the current automatic VS battle.";
+        card.appendChild(legacyNote);
+      } else {
+        var health = document.createElement("div");
+        health.className = "online-battle-health";
+        addBattleSide(health, "Your team", ownPublicSide);
+        addBattleSide(health, opponentName, otherPublicSide);
+        card.appendChild(health);
+      }
 
       var status = safeText(battle.status, "unknown", 24);
       var turn = document.createElement("p");
       turn.className = "online-turn-status";
-      if (status === "completed") {
+      if (battle.legacy === true) {
+        turn.textContent = status === "completed" && battle.winner_id === currentUser.id
+          ? "Legacy result: you won."
+          : status === "completed" ? "Legacy match complete."
+          : "Legacy match archived.";
+      } else if (status === "completed") {
         turn.textContent = battle.winner_id === currentUser.id ? "You won" : "Match complete";
-      } else if (status === "in_progress" && battle.current_turn_player_id === currentUser.id) {
-        turn.textContent = "Your turn — choose an action";
       } else if (status === "in_progress") {
-        turn.textContent = "Waiting for your opponent";
+        turn.textContent = "Battle actions resolve automatically; waiting for the next update.";
       } else {
         turn.textContent = "Match status: " + status;
       }
@@ -270,27 +344,20 @@
       var meta = document.createElement("p");
       meta.className = "online-battle-meta";
       meta.textContent = "Server revision " + safeText(String(battle.revision || "—"), "—", 12) +
-        " · Turn " + safeText(String(battle.turn_number || 0), "0", 12) + " · " + safeText(battle.rule_set, "minimal-v1", 24);
+        " · Moves resolved " + safeText(String(battle.turn_number || 0), "0", 12);
       card.appendChild(meta);
-
-      if (status === "in_progress" && battle.current_turn_player_id === currentUser.id) {
-        var controls = document.createElement("div");
-        controls.className = "online-battle-actions";
-        [
-          { label: "Strike", command: "strike" },
-          { label: "Brace", command: "brace" },
-        ].forEach(function (choice) {
-          var button = document.createElement("button");
-          button.type = "button";
-          button.className = "online-action";
-          button.textContent = choice.label;
-          button.disabled = !Number.isSafeInteger(battle.revision) || battleActionPending.has(battle.id);
-          button.addEventListener("click", function () {
-            submitBattleAction(battle.id, battle.revision, choice.command, button);
-          });
-          controls.appendChild(button);
+      var recentEvents = Array.isArray(battle.events) ? battle.events.slice(-8) : [];
+      if (recentEvents.length) {
+        var eventList = document.createElement("ul");
+        eventList.className = "online-battle-events";
+        recentEvents.forEach(function (event) {
+          var text = battleEventText(event, battle, isChallenger);
+          if (!text) return;
+          var line = document.createElement("li");
+          line.textContent = text;
+          eventList.appendChild(line);
         });
-        card.appendChild(controls);
+        if (eventList.children.length) card.appendChild(eventList);
       }
       root.appendChild(card);
     });
@@ -305,31 +372,285 @@
     });
   }
 
-  function submitBattleAction(battleId, revision, command, button) {
-    if (battleActionPending.has(battleId)) return;
-    battleActionPending.add(battleId);
-    button.disabled = true;
-    setStatus("Sending your action to the battle server…", "loading");
-    callFunction("battle_action", {
-      battle_id: battleId,
-      expected_revision: revision,
-      command: command,
-    }, true).then(function () {
-      setStatus("Server accepted the action. Loading the new battle revision…", "success");
-    }).catch(function (error) {
-      setStatus("Action not accepted: " + safeText(error.message, "request failed", 180) + ". Refreshing room state.", "warning");
-    }).finally(function () {
-      battleActionPending.delete(battleId);
-      refreshBattleList();
-    });
-  }
-
   function refreshPlayerDirectory() {
     if (!navigator.onLine || !client) return Promise.resolve();
     return callFunction("list_players", { limit: 50 }, false).then(renderPlayers).catch(function (error) {
       setListMessage("online-players", "Could not load public players.");
       setStatus("Player directory unavailable: " + safeText(error.message, "request failed", 180), "error");
     });
+  }
+
+  function socialPlayerName(player) {
+    return safeText(player && player.display_name, safeText(player && player.handle, "Player", 60), 60);
+  }
+
+  function renderSocialSearchResults(data) {
+    var players = getArray(data, ["players"]);
+    var root = listContainer("online-search-results");
+    if (!players.length) {
+      setListMessage("online-search-results", "No players match that search.");
+      return;
+    }
+    players.forEach(function (player) {
+      if (!player || typeof player !== "object") return;
+      var id = typeof player.player_id === "string" ? player.player_id : "";
+      if (!id || id === (currentUser && currentUser.id)) return;
+      var name = socialPlayerName(player);
+      var card = entryCard(name, player.handle ? "@" + safeText(player.handle, "", 20) : "");
+      card.classList.add("online-social-card");
+      var addButton = document.createElement("button");
+      addButton.type = "button";
+      addButton.className = "online-action";
+      addButton.textContent = "Send friend request";
+      addButton.addEventListener("click", function () {
+        addButton.disabled = true;
+        callFunction("send_friend_request", { player_id: id }, true).then(function () {
+          setStatus("Friend request sent to " + name + ".", "success");
+          return refreshSocialState(true);
+        }).catch(function (error) {
+          setStatus("Could not send friend request: " + safeText(error.message, "request failed", 180), "error");
+          addButton.disabled = false;
+        });
+      });
+      card.appendChild(addButton);
+      root.appendChild(card);
+    });
+    if (!root.children.length) setListMessage("online-search-results", "No players match that search.");
+  }
+
+  function renderFriends(data) {
+    var friends = getArray(data, ["friends"]);
+    var root = listContainer("online-friends");
+    if (!friends.length) {
+      setListMessage("online-friends", "You have no friends here yet. Search for a player to get started.");
+      return;
+    }
+    friends.forEach(function (friend) {
+      if (!friend || typeof friend !== "object" || typeof friend.player_id !== "string") return;
+      var name = socialPlayerName(friend);
+      var card = entryCard(name, friend.handle ? "@" + safeText(friend.handle, "", 20) : "");
+      card.classList.add("online-social-card");
+      var messageButton = document.createElement("button");
+      messageButton.type = "button";
+      messageButton.className = "online-action";
+      messageButton.textContent = "Message";
+      messageButton.setAttribute("aria-label", "Open direct messages with " + name);
+      messageButton.addEventListener("click", function () { selectConversation(friend.player_id, name); });
+      card.appendChild(messageButton);
+      var removeButton = document.createElement("button");
+      removeButton.type = "button";
+      removeButton.className = "online-action online-action-secondary";
+      removeButton.textContent = "Remove friend";
+      removeButton.addEventListener("click", function () { removeFriend(friend.player_id, name, removeButton); });
+      card.appendChild(removeButton);
+      root.appendChild(card);
+    });
+    if (!root.children.length) setListMessage("online-friends", "You have no friends here yet. Search for a player to get started.");
+  }
+
+  function renderFriendRequests(data, direction) {
+    var requests = getArray(data, ["requests"]);
+    var targetId = direction === "inbox" ? "online-friend-inbox" : "online-friend-outbox";
+    var root = listContainer(targetId);
+    if (!requests.length) {
+      setListMessage(targetId, direction === "inbox" ? "No incoming friend requests." : "No outgoing friend requests.");
+      return;
+    }
+    requests.forEach(function (request) {
+      if (!request || typeof request !== "object") return;
+      var name = socialPlayerName(request);
+      var card = entryCard(name, request.handle ? "@" + safeText(request.handle, "", 20) : "Request pending");
+      card.classList.add("online-social-card");
+      if (direction === "inbox" && typeof request.request_id === "string") {
+        ["accept", "decline"].forEach(function (decision) {
+          var button = document.createElement("button");
+          button.type = "button";
+          button.className = "online-action";
+          button.textContent = decision === "accept" ? "Accept" : "Decline";
+          button.addEventListener("click", function () {
+            button.disabled = true;
+            callFunction("respond_friend_request", { request_id: request.request_id, decision: decision }, true).then(function () {
+              setStatus(decision === "accept" ? "Friend request accepted." : "Friend request declined.", "success");
+              return refreshSocialState(true);
+            }).catch(function (error) {
+              setStatus("Could not respond to friend request: " + safeText(error.message, "request failed", 180), "error");
+              button.disabled = false;
+            });
+          });
+          card.appendChild(button);
+        });
+      }
+      root.appendChild(card);
+    });
+    if (!root.children.length) setListMessage(targetId, direction === "inbox" ? "No incoming friend requests." : "No outgoing friend requests.");
+  }
+
+  function selectConversation(playerId, playerName) {
+    selectedConversation = { id: playerId, name: playerName };
+    messageRows = [];
+    messageCursor = null;
+    messageHasOlder = false;
+    messageOlderPagesLoaded = false;
+    byId("online-messages-older").hidden = true;
+    byId("online-chat-title").textContent = "Direct messages with " + playerName;
+    byId("online-message-form").hidden = false;
+    byId("online-message-text").disabled = false;
+    loadMessages();
+    byId("online-message-text").focus();
+  }
+
+  function renderMessages(prependOlder) {
+    var messages = messageRows.slice();
+    messages.sort(function (a, b) { return Date.parse(a.created_at) - Date.parse(b.created_at); });
+    var previousHeight = byId("online-messages").scrollHeight;
+    var previousTop = byId("online-messages").scrollTop;
+    var root = listContainer("online-messages");
+    byId("online-messages-older").hidden = !messageHasOlder;
+    if (!messages.length) {
+      setListMessage("online-messages", "No messages yet. Say hello.");
+      return;
+    }
+    messages.forEach(function (message) {
+      if (!message || typeof message !== "object" || typeof message.text !== "string") return;
+      var item = document.createElement("article");
+      item.className = "online-message";
+      item.dataset.own = String(message.sender_id === (currentUser && currentUser.id));
+      var body = document.createElement("p");
+      body.textContent = safeText(message.text, "", 1000);
+      var time = document.createElement("time");
+      var timestamp = typeof message.created_at === "string" ? Date.parse(message.created_at) : NaN;
+      if (Number.isFinite(timestamp)) {
+        time.dateTime = new Date(timestamp).toISOString();
+        time.textContent = new Date(timestamp).toLocaleString();
+      } else {
+        time.textContent = "";
+      }
+      item.append(body, time);
+      root.appendChild(item);
+    });
+    if (!root.children.length) setListMessage("online-messages", "No messages yet. Say hello.");
+    else root.scrollTop = prependOlder ? root.scrollHeight - previousHeight + previousTop : root.scrollHeight;
+  }
+
+  function mergeMessages(existing, incoming) {
+    var seen = Object.create(null);
+    return existing.concat(incoming).filter(function (message) {
+      var key = message && typeof message.message_id === "string"
+        ? message.message_id
+        : [message && message.sender_id, message && message.created_at, message && message.text].join("|");
+      if (seen[key]) return false;
+      seen[key] = true;
+      return true;
+    });
+  }
+
+  function loadMessages(older) {
+    if (!currentUser || !selectedConversation || !navigator.onLine) return Promise.resolve();
+    var playerId = selectedConversation.id;
+    if (loadMessages.pending) {
+      if (loadMessages.pendingPlayerId === playerId) {
+        if (older) loadMessages.pendingOlder = true;
+        else loadMessages.pendingRefresh = true;
+        return loadMessages.pending;
+      }
+      return loadMessages.pending.then(function () {
+        return selectedConversation && selectedConversation.id === playerId
+          ? loadMessages(older)
+          : undefined;
+      });
+    }
+    if (older && (!messageHasOlder || !messageCursor)) return Promise.resolve();
+    loadMessages.pendingPlayerId = playerId;
+    var payload = { player_id: playerId, limit: 20 };
+    if (older) payload.cursor = messageCursor;
+    if (older) byId("online-messages-older").disabled = true;
+    loadMessages.pending = callFunction("list_messages", payload, true).then(function (data) {
+      if (selectedConversation && selectedConversation.id === playerId) {
+        var incoming = getArray(data, ["messages"]);
+        messageRows = older ? mergeMessages(incoming, messageRows) : mergeMessages(messageRows, incoming);
+        if (older) {
+          messageOlderPagesLoaded = true;
+          messageCursor = data && data.next_cursor || null;
+          messageHasOlder = !!(data && data.has_more && messageCursor);
+        } else if (!messageOlderPagesLoaded) {
+          messageCursor = data && data.next_cursor || null;
+          messageHasOlder = !!(data && data.has_more && messageCursor);
+        }
+        renderMessages(older);
+      }
+    }).catch(function (error) {
+      if (selectedConversation && selectedConversation.id === playerId) {
+        setListMessage("online-messages", "Could not load this conversation. It will retry shortly.");
+        setStatus("Could not load messages: " + safeText(error.message, "request failed", 180), "warning");
+      }
+    }).finally(function () {
+      if (selectedConversation && selectedConversation.id === playerId) byId("online-messages-older").disabled = false;
+      var loadOlder = loadMessages.pendingOlder;
+      var loadAgain = loadMessages.pendingRefresh;
+      loadMessages.pendingOlder = false;
+      loadMessages.pendingRefresh = false;
+      loadMessages.pending = null;
+      loadMessages.pendingPlayerId = null;
+      if (selectedConversation && selectedConversation.id === playerId) {
+        if (loadOlder && messageHasOlder) return loadMessages(true);
+        if (loadAgain) return loadMessages(false);
+      }
+    });
+    return loadMessages.pending;
+  }
+  loadMessages.pending = null;
+  loadMessages.pendingPlayerId = null;
+  loadMessages.pendingOlder = false;
+  loadMessages.pendingRefresh = false;
+
+  function removeFriend(playerId, playerName, button) {
+    if (!window.confirm("Remove " + playerName + " from your friends?")) return;
+    button.disabled = true;
+    callFunction("remove_friend", { player_id: playerId }, true).then(function () {
+      if (selectedConversation && selectedConversation.id === playerId) {
+        selectedConversation = null;
+        messageRows = [];
+        messageCursor = null;
+        messageHasOlder = false;
+        messageOlderPagesLoaded = false;
+        byId("online-messages-older").hidden = true;
+        byId("online-chat-title").textContent = "Choose a friend to start a conversation";
+        byId("online-message-form").hidden = true;
+        setListMessage("online-messages", "Select a friend to view direct messages.");
+      }
+      setStatus("Removed " + playerName + " from your friends.", "success");
+      return refreshSocialState(true);
+    }).catch(function (error) {
+      setStatus("Could not remove friend: " + safeText(error.message, "request failed", 180), "error");
+      button.disabled = false;
+    });
+  }
+
+  function refreshSocialState(force) {
+    if (!currentUser || !panelWasOpen || document.visibilityState === "hidden" || !navigator.onLine) return Promise.resolve();
+    if (socialRefreshPromise) {
+      if (force) socialRefreshAgain = true;
+      return socialRefreshPromise;
+    }
+    var requests = [
+      callFunction("list_friends", { limit: 50 }, true).then(renderFriends).catch(function () {
+        setListMessage("online-friends", "Could not load your friends. Refresh to retry.");
+      }),
+      callFunction("list_friend_requests", { direction: "inbox", limit: 50 }, true).then(function (data) { renderFriendRequests(data, "inbox"); }).catch(function () {
+        setListMessage("online-friend-inbox", "Could not load incoming friend requests.");
+      }),
+      callFunction("list_friend_requests", { direction: "outbox", limit: 50 }, true).then(function (data) { renderFriendRequests(data, "outbox"); }).catch(function () {
+        setListMessage("online-friend-outbox", "Could not load outgoing friend requests.");
+      })
+    ];
+    if (selectedConversation) requests.push(loadMessages());
+    socialRefreshPromise = Promise.all(requests).finally(function () {
+      var refreshAgain = socialRefreshAgain;
+      socialRefreshAgain = false;
+      socialRefreshPromise = null;
+      if (refreshAgain) return refreshSocialState();
+    });
+    return socialRefreshPromise;
   }
 
   function refreshOnline() {
@@ -339,6 +660,9 @@
       setListMessage("online-inbox", "Connect to the internet to load challenges.");
       setListMessage("online-outbox", "Connect to the internet to load challenges.");
       setListMessage("online-battles", "Connect to the internet to load battle rooms.");
+      setListMessage("online-friends", "Connect to the internet to load friends.");
+      setListMessage("online-friend-inbox", "Connect to the internet to load friend requests.");
+      setListMessage("online-friend-outbox", "Connect to the internet to load friend requests.");
       return;
     }
     if (!client) {
@@ -351,9 +675,14 @@
       setListMessage("online-inbox", "Sign in to view your inbox.");
       setListMessage("online-outbox", "Sign in to view sent challenges.");
       setListMessage("online-battles", "Sign in to view your matches.");
+      setListMessage("online-friends", "Sign in to view your friends.");
+      setListMessage("online-friend-inbox", "Sign in to view friend requests.");
+      setListMessage("online-friend-outbox", "Sign in to view sent friend requests.");
+      setListMessage("online-messages", "Sign in and choose a friend to message.");
       if (navigator.onLine) setStatus("Signed out — public player directory can be browsed; sign in to challenge players.", "info");
       return;
     }
+    refreshSocialState();
     refreshBattleList();
     callFunction("list_teams", {}, true).then(function (data) {
       remoteTeams = getArray(data, ["teams"]);
@@ -414,12 +743,35 @@
       var slot = selected["slot" + i] || {};
       var pokemon = slot.pkmn;
       var pokemonId = typeof pokemon === "string" ? pokemon : (pokemon && typeof pokemon.id === "string" ? pokemon.id : null);
-      var itemId = typeof slot.item === "string" ? slot.item : (slot.item && typeof slot.item.id === "string" ? slot.item.id : null);
-      slots.push({ slot: i, pokemonId: pokemonId, heldItemId: itemId });
+      var emptyIvs = { hp: 0, atk: 0, def: 0, satk: 0, sdef: 0, spe: 0 };
+      if (!pokemonId) {
+        slots.push({ slot: i, pokemonId: null, level: 1, ivs: emptyIvs, moves: [] });
+        continue;
+      }
+      var localPokemon = typeof pkmn !== "undefined" && pkmn ? pkmn[pokemonId] : null;
+      if (!localPokemon || typeof localPokemon !== "object") throw new Error("Could not read local data for " + safeText(pokemonId, "selected Pokémon", 80) + ".");
+      var localIvs = localPokemon.ivs && typeof localPokemon.ivs === "object" ? localPokemon.ivs : {};
+      var ivs = {};
+      ["hp", "atk", "def", "satk", "sdef", "spe"].forEach(function (stat) {
+        var raw = Number(localIvs[stat]);
+        ivs[stat] = Number.isFinite(raw) ? Math.max(0, Math.min(6, Math.trunc(raw))) : 0;
+      });
+      var equippedMoves = localPokemon.moves && typeof localPokemon.moves === "object" ? localPokemon.moves : {};
+      var moves = ["slot1", "slot2", "slot3", "slot4"].map(function (moveSlot) {
+        return equippedMoves[moveSlot];
+      }).filter(function (moveId) { return typeof moveId === "string" && moveId.trim().length > 0; }).slice(0, 4);
+      var level = Number(localPokemon.level);
+      slots.push({
+        slot: i,
+        pokemonId: pokemonId,
+        level: Number.isFinite(level) ? Math.max(1, Math.min(100, Math.trunc(level))) : 1,
+        ivs: ivs,
+        moves: moves,
+      });
     }
     var teamName = safeText(selected.name, "Team " + String(teamKey).replace("preview", ""), 40);
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       game: "ShurikenDex",
       name: teamName,
       slots: slots
@@ -565,11 +917,23 @@
     presenceTimer = window.setInterval(heartbeatPresence, 20000);
   }
 
+  function syncSocialPolling() {
+    if (socialPollTimer) window.clearInterval(socialPollTimer);
+    socialPollTimer = null;
+    if (!currentUser || !panelWasOpen || !navigator.onLine || document.visibilityState === "hidden") return;
+    socialPollTimer = window.setInterval(refreshSocialState, 20000);
+  }
+
   function updateSessionUser(user) {
     var previousId = currentUser && currentUser.id;
     currentUser = user || null;
     var nextId = currentUser && currentUser.id;
     if (nextId !== previousId) {
+      selectedConversation = null;
+      byId("online-chat-title").textContent = "Choose a friend to start a conversation";
+      byId("online-message-form").hidden = true;
+      byId("online-message-text").value = "";
+      setListMessage("online-messages", currentUser ? "Select a friend to view direct messages." : "Sign in and choose a friend to message.");
       profileVisibility = "private";
       profileVisibilityLoaded = false;
       if (currentUser) loadProfileVisibility(currentUser.id);
@@ -578,11 +942,13 @@
       profileVisibility = "private";
       profileVisibilityLoaded = false;
       stopPresenceHeartbeat(false);
+      syncSocialPolling();
     }
     showSession();
     if (panelWasOpen) {
       refreshOnline();
       syncPresenceHeartbeat();
+      syncSocialPolling();
     }
   }
 
@@ -595,10 +961,11 @@
     showSession();
     refreshOnline();
     syncPresenceHeartbeat();
+    syncSocialPolling();
     if (!battlePollTimer) {
       battlePollTimer = window.setInterval(function () {
         if (panelWasOpen && currentUser && navigator.onLine && document.visibilityState !== "hidden") refreshBattleList();
-      }, 5000);
+      }, 2000);
     }
   }
 
@@ -607,6 +974,8 @@
     byId("online-panel").hidden = true;
     panelWasOpen = false;
     document.body.classList.remove("online-panel-open");
+    if (socialPollTimer) window.clearInterval(socialPollTimer);
+    socialPollTimer = null;
     byId("online-open-button").focus();
   }
 
@@ -618,6 +987,54 @@
   byId("online-publish-button").addEventListener("click", publishTeam);
   byId("online-profile-public").addEventListener("change", function (event) {
     setProfileVisibility(event.currentTarget.checked ? "public" : "private");
+  });
+  byId("online-search-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (!currentUser) { setStatus("Sign in to search for players.", "warning"); return; }
+    if (socialSearchPending) return;
+    var query = byId("online-search-query").value.trim();
+    if (Array.from(query).length < 2 || Array.from(query).length > 32) {
+      setStatus("Enter 2 to 32 characters to search for players.", "warning");
+      return;
+    }
+    socialSearchPending = true;
+    byId("online-search-button").disabled = true;
+    setListMessage("online-search-results", "Searching players…");
+    callFunction("search_players", { query: query, limit: 20 }, true).then(function (data) {
+      renderSocialSearchResults(data);
+      setStatus("Player search complete.", "success");
+    }).catch(function (error) {
+      setListMessage("online-search-results", "Could not search players. Try again.");
+      setStatus("Player search failed: " + safeText(error.message, "request failed", 180), "error");
+    }).finally(function () {
+      socialSearchPending = false;
+      byId("online-search-button").disabled = false;
+    });
+  });
+  byId("online-messages-older").addEventListener("click", function () { loadMessages(true); });
+  byId("online-message-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (!currentUser || !selectedConversation) { setStatus("Choose a friend and sign in before sending a message.", "warning"); return; }
+    var messageText = byId("online-message-text").value.trim();
+    var characterCount = Array.from(messageText).length;
+    if (!characterCount || characterCount > 1000 || /[\u0000-\u001f\u007f-\u009f]/.test(messageText)) {
+      setStatus("Messages must contain 1 to 1000 characters and no control characters.", "warning");
+      return;
+    }
+    var recipientId = selectedConversation.id;
+    var sendButton = byId("online-message-send");
+    sendButton.disabled = true;
+    byId("online-message-text").disabled = true;
+    callFunction("send_message", { recipient_id: recipientId, text: messageText }, true).then(function () {
+      byId("online-message-text").value = "";
+      setStatus("Message sent.", "success");
+      return loadMessages(false);
+    }).catch(function (error) {
+      setStatus("Could not send message: " + safeText(error.message, "request failed", 180), "error");
+    }).finally(function () {
+      sendButton.disabled = false;
+      byId("online-message-text").disabled = !selectedConversation;
+    });
   });
   byId("online-login-form").addEventListener("submit", function (event) {
     event.preventDefault();
@@ -670,15 +1087,18 @@
     if (!panelWasOpen || !currentUser) return;
     if (document.visibilityState === "hidden") stopPresenceHeartbeat(true);
     else { refreshOnline(); syncPresenceHeartbeat(); }
+    syncSocialPolling();
   });
   window.addEventListener("online", function () {
     if (panelWasOpen) {
       refreshOnline();
       syncPresenceHeartbeat();
+      syncSocialPolling();
     }
   });
   window.addEventListener("offline", function () {
     stopPresenceHeartbeat(false);
+    syncSocialPolling();
     if (panelWasOpen) refreshOnline();
   });
 

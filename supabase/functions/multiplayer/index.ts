@@ -1,17 +1,31 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
-  validateBattleAction,
+  validateBattleAdvance,
   validateChallengeInput,
   validateChallengeResponse,
   validateListInput,
   validatePresenceSession,
   validateProfileVisibility,
   validateTeamInput,
-  type BattleActionInput,
+  type BattleAdvanceInput,
   type ChallengeInput,
   type ChallengeResponseInput,
   type TeamInput,
 } from "./logic.ts";
+import { handleSocialAction } from "./social.ts";
+import { buildCombatTeamSnapshot } from "./combatSnapshots.ts";
+import {
+  MAX_ADVANCE_MS,
+  VS_RULESET,
+  advanceBattle,
+  createBattleState,
+  createPublicSnapshot,
+  deserializeHiddenState,
+  serializeHiddenState,
+  type BattleEvent,
+  type CombatTeamSnapshot,
+  type CombatTeamsSnapshot,
+} from "./vsCombat.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -48,12 +62,14 @@ function databaseError(error: { code?: string; message?: string }): Response {
 }
 
 function teamSnapshot(team: JsonObject): JsonObject {
+  const combatTeam = buildCombatTeamSnapshot(String(team.id ?? ""), team.team_data);
   return {
     team_id: team.id,
     slot: team.slot,
     name: team.name,
     format: team.format,
-    team_data: team.team_data,
+    team_data: { schemaVersion: 2, game: "ShurikenDex" },
+    combat_team: combatTeam,
   };
 }
 
@@ -120,64 +136,189 @@ function teamLabel(value: unknown): JsonObject {
   };
 }
 
-function safeBattleState(value: unknown): JsonObject {
-  const state = asObject(value);
-  const hp = (key: string) => {
-    const number = state[key];
-    return typeof number === "number" && Number.isFinite(number)
-      ? Math.max(0, Math.min(100, Math.trunc(number)))
-      : 100;
-  };
-  return {
-    challenger_hp: hp("challenger_hp"),
-    opponent_hp: hp("opponent_hp"),
-    challenger_guarded: state.challenger_guarded === true,
-    opponent_guarded: state.opponent_guarded === true,
-  };
+function combatTeamsForBattle(battle: JsonObject): CombatTeamsSnapshot {
+  const left = asObject(asObject(battle.challenger_team_snapshot).combat_team);
+  const right = asObject(asObject(battle.opponent_team_snapshot).combat_team);
+  if (!Object.keys(left).length || !Object.keys(right).length) {
+    throw new Error("Battle is missing its validated combat snapshots.");
+  }
+  return { left: left as unknown as CombatTeamSnapshot, right: right as unknown as CombatTeamSnapshot };
+}
+
+type BattleStateRow = {
+  state: unknown;
+  hidden_state: unknown;
+  revision: number;
+  last_advanced_at: string;
+};
+
+function isLegacyMinimalBattle(battle: JsonObject, state: BattleStateRow): boolean {
+  const ruleSet = asObject(battle.result).rule_set;
+  const publicState = asObject(state.state);
+  return ruleSet === "minimal-v1"
+    || typeof publicState.challenger_hp === "number"
+    || typeof publicState.opponent_hp === "number";
+}
+
+async function advanceBattleForListing(
+  admin: SupabaseClient,
+  playerId: string,
+  battle: JsonObject,
+  originalState: BattleStateRow,
+): Promise<{ battle: JsonObject | null; error: Response | null }> {
+  let persisted = originalState;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const hiddenState = asObject(persisted.hidden_state);
+      if (hiddenState.ruleset !== VS_RULESET) {
+        if (!isLegacyMinimalBattle(battle, persisted)) throw new Error("Unsupported persisted battle ruleset.");
+        return {
+          battle: {
+            id: battle.id,
+            challenger_id: battle.challenger_id,
+            opponent_id: battle.opponent_id,
+            status: battle.status === "in_progress" ? "legacy" : battle.status,
+            turn_number: Number(battle.turn_number) || 0,
+            winner_id: battle.winner_id,
+            result: battle.result,
+            created_at: battle.created_at,
+            started_at: battle.started_at,
+            completed_at: battle.completed_at,
+            challenger_team: teamLabel(battle.challenger_team_snapshot),
+            opponent_team: teamLabel(battle.opponent_team_snapshot),
+            state: null,
+            events: [],
+            revision: persisted.revision,
+            rule_set: "minimal-v1",
+            legacy: true,
+          },
+          error: null,
+        };
+      }
+      const teams = combatTeamsForBattle(battle);
+      const hidden = deserializeHiddenState(JSON.stringify(persisted.hidden_state), teams);
+      const lastAdvancedMs = Date.parse(persisted.last_advanced_at);
+      if (!Number.isFinite(lastAdvancedMs)) throw new Error("Invalid persisted advance time.");
+      const elapsedMs = Math.min(MAX_ADVANCE_MS, Math.max(0, Math.floor(Date.now() - lastAdvancedMs)));
+      const advanced = advanceBattle(hidden, teams, elapsedMs);
+      let revision = persisted.revision;
+      let turnNumber = Number(battle.turn_number) || 0;
+      let status = hidden.status === "complete" ? "completed" : "in_progress";
+      let winnerId = typeof battle.winner_id === "string" ? battle.winner_id : null;
+
+      if (elapsedMs > 0 && hidden.status === "active") {
+        winnerId = advanced.hiddenState.winner === "left"
+          ? String(battle.challenger_id)
+          : advanced.hiddenState.winner === "right" ? String(battle.opponent_id) : null;
+        const actionCount = advanced.events.filter((event: BattleEvent) => event.type === "move").length;
+        const { data, error } = await admin.rpc("advance_vs_battle", {
+          p_battle_id: battle.id,
+          p_actor_id: playerId,
+          p_expected_revision: persisted.revision,
+          p_elapsed_ms: elapsedMs,
+          p_public_state: advanced.publicSnapshot,
+          p_hidden_state: JSON.parse(serializeHiddenState(advanced.hiddenState, teams)),
+          p_action_count: actionCount,
+          p_winner_id: winnerId,
+        });
+        if (error?.code === "40001" && attempt === 0) {
+          const { data: current, error: reloadError } = await admin.from("battle_states")
+            .select("state, hidden_state, revision, last_advanced_at")
+            .eq("battle_id", battle.id)
+            .maybeSingle();
+          if (reloadError) return { battle: null, error: databaseError(reloadError) };
+          if (!current) return { battle: null, error: fail(404, "Battle state not found.") };
+          persisted = current as BattleStateRow;
+          continue;
+        }
+        if (error) return { battle: null, error: databaseError(error) };
+        revision = Number(asObject(data).revision) || persisted.revision + 1;
+        turnNumber = Number(asObject(data).turn_number) || turnNumber;
+        status = asObject(data).status === "completed" ? "completed" : "in_progress";
+      }
+
+      return {
+        battle: {
+          id: battle.id,
+          challenger_id: battle.challenger_id,
+          opponent_id: battle.opponent_id,
+          status,
+          turn_number: turnNumber,
+          winner_id: winnerId,
+          result: battle.result,
+          created_at: battle.created_at,
+          started_at: battle.started_at,
+          completed_at: battle.completed_at,
+          challenger_team: teamLabel(battle.challenger_team_snapshot),
+          opponent_team: teamLabel(battle.opponent_team_snapshot),
+          state: advanced.publicSnapshot,
+          events: advanced.events.slice(0, 100),
+          revision,
+          rule_set: VS_RULESET,
+        },
+        error: null,
+      };
+    } catch (error) {
+      console.error("invalid persisted VS battle state", error);
+      return { battle: null, error: fail(500, "The stored battle state could not be advanced safely.") };
+    }
+  }
+  return { battle: null, error: fail(409, "Battle state changed; refresh and retry.") };
 }
 
 async function listBattles(admin: SupabaseClient, playerId: string, limit: number): Promise<Response> {
   const { data: rows, error } = await admin.from("battles")
-    .select("id, challenger_id, opponent_id, status, current_turn_player_id, turn_number, winner_id, result, created_at, started_at, completed_at, challenger_team_snapshot, opponent_team_snapshot")
+    .select("id, challenger_id, opponent_id, status, turn_number, winner_id, result, created_at, started_at, completed_at, challenger_team_snapshot, opponent_team_snapshot")
     .or(`challenger_id.eq.${playerId},opponent_id.eq.${playerId}`)
     .order("created_at", { ascending: false })
-    .limit(limit);
+    .limit(Math.min(limit, 20));
   if (error) return databaseError(error);
   const battles = rows ?? [];
   const ids = battles.map((battle) => battle.id);
-  const stateByBattle = new Map<string, { state: unknown; revision: number }>();
+  const stateByBattle = new Map<string, BattleStateRow>();
   if (ids.length) {
     const { data: states, error: stateError } = await admin.from("battle_states")
-      .select("battle_id, state, revision")
+      .select("battle_id, state, hidden_state, revision, last_advanced_at")
       .in("battle_id", ids);
     if (stateError) return databaseError(stateError);
-    for (const row of states ?? []) {
-      stateByBattle.set(row.battle_id, { state: row.state, revision: row.revision });
-    }
+    for (const row of states ?? []) stateByBattle.set(row.battle_id, row as BattleStateRow);
   }
-  return response(200, {
-    battles: battles.map((battle) => {
-      const serverState = stateByBattle.get(battle.id);
-      return {
-        id: battle.id,
-        challenger_id: battle.challenger_id,
-        opponent_id: battle.opponent_id,
-        status: battle.status,
-        current_turn_player_id: battle.current_turn_player_id,
-        turn_number: battle.turn_number,
-        winner_id: battle.winner_id,
-        result: battle.result,
-        created_at: battle.created_at,
-        started_at: battle.started_at,
-        completed_at: battle.completed_at,
-        challenger_team: teamLabel(battle.challenger_team_snapshot),
-        opponent_team: teamLabel(battle.opponent_team_snapshot),
-        state: serverState ? safeBattleState(serverState.state) : null,
-        revision: serverState?.revision ?? null,
-        rule_set: "minimal-v1",
-      };
-    }),
-  });
+  const result: JsonObject[] = [];
+  for (const battle of battles) {
+    const state = stateByBattle.get(battle.id);
+    if (!state) return fail(500, "A battle is missing its server state.");
+    const advanced = await advanceBattleForListing(admin, playerId, battle as JsonObject, state);
+    if (advanced.error) return advanced.error;
+    if (advanced.battle) result.push(advanced.battle);
+  }
+  return response(200, { battles: result });
+}
+
+function randomBattleSeed(): number {
+  const words = new Uint32Array(1);
+  crypto.getRandomValues(words);
+  return words[0];
+}
+
+async function advanceOneBattle(admin: SupabaseClient, playerId: string, input: BattleAdvanceInput): Promise<Response> {
+  const { data: battle, error: battleError } = await admin.from("battles")
+    .select("id, challenger_id, opponent_id, status, turn_number, winner_id, result, created_at, started_at, completed_at, challenger_team_snapshot, opponent_team_snapshot")
+    .eq("id", input.battle_id)
+    .or(`challenger_id.eq.${playerId},opponent_id.eq.${playerId}`)
+    .maybeSingle();
+  if (battleError) return databaseError(battleError);
+  if (!battle) return fail(404, "Battle not found for this player.");
+  const { data: state, error: stateError } = await admin.from("battle_states")
+    .select("state, hidden_state, revision, last_advanced_at")
+    .eq("battle_id", input.battle_id)
+    .maybeSingle();
+  if (stateError) return databaseError(stateError);
+  if (!state) return fail(404, "Battle state not found.");
+  if (input.expected_revision !== undefined && input.expected_revision !== state.revision) {
+    return fail(409, "Battle state changed; refresh and retry.");
+  }
+  const advanced = await advanceBattleForListing(admin, playerId, battle as JsonObject, state as BattleStateRow);
+  return advanced.error ?? response(200, { battle: advanced.battle });
 }
 
 async function handleAction(
@@ -186,6 +327,16 @@ async function handleAction(
   action: string,
   payload: JsonObject,
 ): Promise<Response> {
+  const socialActions = new Set([
+    "search_players", "list_friends", "list_friend_requests", "send_friend_request",
+    "respond_friend_request", "remove_friend", "send_message", "list_messages",
+  ]);
+  if (socialActions.has(action)) {
+    const result = await handleSocialAction(admin, playerId, action, payload);
+    if (result.ok !== true) return fail(400, typeof result.error === "string" ? result.error : "Social request rejected.");
+    return response(200, result);
+  }
+
   if (action === "get_profile_visibility") {
     const { data, error } = await admin.from("players")
       .select("profile_visibility")
@@ -246,19 +397,57 @@ async function handleAction(
   if (action === "respond_challenge") {
     const input: ChallengeResponseInput = validateChallengeResponse(payload);
     let snapshot: JsonObject | null = null;
+    let initialPublicState: JsonObject | null = null;
+    let initialHiddenState: JsonObject | null = null;
     if (input.decision === "accept") {
       const owned = await ownedTeam(admin, playerId, input.team_id!);
       if (owned.error) return owned.error;
       snapshot = teamSnapshot(owned.data!);
+      const { data: challenge, error: challengeError } = await admin.from("battle_challenges")
+        .select("challenger_id, opponent_id, status")
+        .eq("id", input.challenge_id)
+        .eq("opponent_id", playerId)
+        .maybeSingle();
+      if (challengeError) return databaseError(challengeError);
+      if (!challenge) return fail(404, "Challenge not found for this player.");
+      const { data: challengeSnapshot, error: snapshotError } = await admin.from("battle_challenge_snapshots")
+        .select("challenger_team_snapshot")
+        .eq("challenge_id", input.challenge_id)
+        .maybeSingle();
+      if (snapshotError) return databaseError(snapshotError);
+      if (!challengeSnapshot) return fail(409, "This invitation has no saved team snapshot. Ask the sender to send a new challenge.");
+      const savedSnapshot = asObject(challengeSnapshot.challenger_team_snapshot);
+      const challengerCombatTeam = asObject(savedSnapshot.combat_team);
+      if (!Object.keys(challengerCombatTeam).length) {
+        return fail(409, "This invitation uses an older team format. Ask the sender to send a new challenge.");
+      }
+      const left = challengerCombatTeam as unknown as CombatTeamSnapshot;
+      const right = asObject(snapshot.combat_team) as unknown as CombatTeamSnapshot;
+      const teams: CombatTeamsSnapshot = { left, right };
+      const hidden = createBattleState(teams, randomBattleSeed());
+      initialPublicState = createPublicSnapshot(hidden, teams) as unknown as JsonObject;
+      initialHiddenState = JSON.parse(serializeHiddenState(hidden, teams)) as JsonObject;
     }
-    const { data, error } = await admin.rpc("respond_battle_challenge", {
+    const { data, error } = await admin.rpc("respond_battle_challenge_vs", {
       p_challenge_id: input.challenge_id,
       p_opponent_id: playerId,
       p_decision: input.decision,
       p_opponent_team_snapshot: snapshot,
+      p_initial_public_state: initialPublicState,
+      p_initial_hidden_state: initialHiddenState,
     });
     if (error) return databaseError(error);
-    return response(200, asObject(data));
+    const result = asObject(data);
+    const challenge = asObject(result.challenge);
+    const battle = asObject(result.battle);
+    return response(200, {
+      challenge: {
+        id: challenge.id,
+        status: challenge.status,
+        battle_id: challenge.battle_id,
+      },
+      battle: Object.keys(battle).length ? { id: battle.id, status: battle.status } : null,
+    });
   }
 
   if (action === "list_players") {
@@ -299,16 +488,9 @@ async function handleAction(
     return await listBattles(admin, playerId, input.limit);
   }
 
-  if (action === "battle_action") {
-    const input: BattleActionInput = validateBattleAction(payload);
-    const { data, error } = await admin.rpc("apply_battle_action", {
-      p_battle_id: input.battle_id,
-      p_actor_id: playerId,
-      p_expected_revision: input.expected_revision,
-      p_action: input.command,
-    });
-    if (error) return databaseError(error);
-    return response(200, { battle: data });
+  if (action === "advance_battle") {
+    const input = validateBattleAdvance(payload);
+    return await advanceOneBattle(admin, playerId, input);
   }
 
   return fail(400, "Unsupported action.");

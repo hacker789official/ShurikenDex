@@ -18,6 +18,10 @@ export type BattleActionInput = {
   expected_revision: number;
   command: "strike" | "brace";
 };
+export type BattleAdvanceInput = {
+  battle_id: string;
+  expected_revision?: number;
+};
 export type ListInput = {
   limit: number;
   query: string | null;
@@ -112,6 +116,17 @@ export function validateBattleAction(value: unknown): BattleActionInput {
     battle_id: requireUuid(input.battle_id, "battle_id"),
     expected_revision: requirePositiveInteger(input.expected_revision, "expected_revision"),
     command: input.command,
+  };
+}
+
+export function validateBattleAdvance(value: unknown): BattleAdvanceInput {
+  const input = requireObject(value, "battle advance");
+  const expectedRevision = input.expected_revision === undefined
+    ? undefined
+    : requirePositiveInteger(input.expected_revision, "expected_revision");
+  return {
+    battle_id: requireUuid(input.battle_id, "battle_id"),
+    ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }),
   };
 }
 

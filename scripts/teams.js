@@ -573,7 +573,19 @@ function setPkmnTeamHp(){
 }
 
 
-function switchMemberNext(direction = 1) { // -1 for backwards
+function switchMemberNext(direction = 1, forced = false) { // -1 for backwards
+  if (typeof TrainingBattleRules !== "undefined") {
+    const hpBySlot = {};
+    for (let slotNumber = 1; slotNumber <= 6; slotNumber += 1) {
+      const slotId = `slot${slotNumber}`;
+      const member = team[slotId]?.pkmn;
+      if (member && pkmn[member.id]) hpBySlot[slotId] = pkmn[member.id].playerHp;
+    }
+    const nextSlot = TrainingBattleRules.nextLivingSlot(hpBySlot, exploreActiveMember, direction);
+    if (nextSlot) switchMember(nextSlot, forced);
+    return;
+  }
+
   let current = Number(exploreActiveMember.replace("slot", ""));
   let checked = 0;
   
@@ -590,17 +602,17 @@ function switchMemberNext(direction = 1) { // -1 for backwards
       team[nextSlot]?.pkmn !== undefined &&
       pkmn[team[nextSlot].pkmn.id].playerHp > 0
     ) {
-      switchMember(nextSlot);
+      switchMember(nextSlot, forced);
       return;
     }
   }
 }
 
 
-function switchMember(member){
+function switchMember(member, forced = false){
 
 
-    if (areas[saved.currentArea].id == "training") return
+    if (areas[saved.currentArea].id == "training" && !forced) return
     if (exploreActiveMember == member) return
 
 

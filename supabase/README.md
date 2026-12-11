@@ -1,79 +1,92 @@
 # Supabase multiplayer backend
 
-The versioned migrations create player profiles, private wallets, teams, battle challenges, battle metadata, hidden battle state, and an append-only wallet ledger. `functions/multiplayer` is a bearer-JWT-authenticated Edge Function for a deliberately small multiplayer API. Currency is in-game value only; it is not money or a cash-equivalent.
+The versioned migrations create player profiles, teams, challenge records, hidden battle state, presence, friendships, private messages, and wallet tables retained for future use. The `multiplayer` Edge Function serves the browser client. Currency is in-game value only; it is not money or a cash-equivalent.
 
-## Migration status
+## Migration and deployment status
 
-The original core and foreign-key-index migrations were applied to the configured Supabase project (versions `20261206181237` and `20261206181541`). The additive server API migration is live as version `20261207021301` (`shurikendex_server_multiplayer_api`); the checked-in file `20261207021301_shurikendex_server_multiplayer_api.sql` matches the remote migration history. It adds the trusted challenge/action procedures and removes browser team-write access. The presence migration is applied to production as version `20261207131753` (`shurikendex_player_presence`), and the checked-in file `20261207131753_shurikendex_player_presence.sql` matches the remote migration history. It adds a server-only presence table, service-role-only heartbeat RPC, and expanded public-directory projection. The hosted project is `nkrivafzcvsvwobniqow`.
+The production project is `nkrivafzcvsvwobniqow`. The local migration history matches production through these versions:
 
-The `multiplayer` Edge Function v5 is deployed and active with gateway `verify_jwt=false` because it has one public directory action; protected actions verify a supplied bearer token in the handler. The directory also tolerates the publishable-key Bearer header used by the browser client, but invalid tokens are ignored only for `list_players`. Keep the in-function Auth `getUser()` check for protected actions and never expose the service-role key to the browser.
+- `20261206181237` — core tables.
+- `20261206181541` — foreign-key indexes.
+- `20261207021301` — server multiplayer API.
+- `20261207131753` — player presence.
+- `20261208103736` — challenge snapshots.
+- `20261210081950` — friend requests, friendships, and direct messages.
+- `20261210082025` — hidden VS state and automatic fixed-cadence battles.
 
-For the disposable local E2E stack below, Docker must be installed and running; no account login, remote project link, or hosted-project key is required. Keep local testing separate from production deployment. Never run `supabase db reset` against a project with data unless a reset is explicitly intended and separately confirmed. Never deploy or expose the service-role key in frontend code.
+The production `multiplayer` Edge Function is active at version 6. It is deployed with gateway `verify_jwt=false` because `list_players` is public. Protected actions verify a user token in the handler. Production smoke checks returned HTTP 200 for the public directory and HTTP 401 for a protected route without a user session. Do not remove the handler's Supabase Auth verification.
+
+Use `npx --yes supabase@latest functions deploy multiplayer --use-api --no-verify-jwt --remote=nkrivafzcvsvwobniqow` to deploy the function after review and tests. Use `npx --yes supabase@latest migration list --remote=nkrivafzcvsvwobniqow` to compare checked-in migration versions with production. Do not run `db push` against production unless the migration list and intended SQL changes have been reviewed. Never run `supabase db reset` against a project with data unless a reset is explicitly intended and separately confirmed.
 
 ## Access and security model
 
-Protected `multiplayer` actions require `Authorization: Bearer <Supabase access token>`. The handler verifies it with Supabase Auth, derives the acting player ID from the verified user (never from an action field), and uses a service-role client only inside the trusted Edge Function. `list_players` is the sole public action and permits either no Bearer token or the browser client's publishable-key Bearer header. Configure the normal Edge Function secrets `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. Keep the service-role secret private.
+Protected `multiplayer` actions require `Authorization: Bearer <Supabase access token>`. The handler verifies the token with Supabase Auth, derives the acting player ID from the verified user, and uses a service-role client only inside the Edge Function. `list_players` is the sole public action and permits either no Bearer token or the browser client's publishable-key Bearer header. Invalid tokens are ignored only for `list_players`. The service-role key must remain private.
 
-After the new migration, `anon` and `authenticated` retain the existing team SELECT policy but lose direct team insert/update/delete policies and grants. Authenticated users keep participant-only SELECT access to battles and challenges. No browser role can write battle/challenge/hidden state or wallet tables. The new challenge-create, challenge-response, and battle-action RPCs each check `auth.role() = 'service_role'` and have execute grants only for that role. The existing `apply_wallet_transaction` remains service-role-only and idempotent.
+The public directory exposes opted-in profile fields including `bio` and `avatar_url`. Balance fields appear only when the player enables `show_balances`, which defaults to false. Public profiles remain listed after going offline, but a last-seen timestamp older than 30 days is suppressed.
+
+Social, challenge, and battle tables have RLS enabled and are not directly writable by browser roles. Authenticated users can read only participant-scoped challenge and battle projections. Social RPCs, challenge transitions, and automatic battle advancement are service-role-only. The browser does not receive unrestricted hidden battle state or opposing team snapshots.
 
 ## Edge Function actions
 
-Send JSON POST requests to `/functions/v1/multiplayer`, with an `action` property. IDs below are UUIDs. Responses use JSON; list operations cap results at 50. Deploy with `verify_jwt=false` only because this handler validates every bearer token itself and permits the explicitly public `list_players` action without a user session; all other actions reject anonymous requests. Do not remove the in-function token verification.
+Send JSON POST requests to `/functions/v1/multiplayer` with an `action` field. Social list requests are cursor-paginated and capped at 50. The server validates inputs, bounds message text at 1,000 Unicode characters, and returns generic errors for database failures.
 
 | Action | Required fields | Behavior |
 | --- | --- | --- |
-| `publish_team` | `team: { slot, name, format, visibility, team_data, expected_revision? }` | Creates a player's team in slots 1–30, or updates the existing team in that slot only if the current positive `expected_revision` matches. `team_data` is opaque JSON, capped at 24 KB. Visibility is `private` or `public`. |
-| `challenge` | `opponent_id`, `team_id` | Challenges a distinct, publicly discoverable player using an owned team snapshot. Duplicate pending challenges are rejected by the database uniqueness constraint. |
-| `respond_challenge` | `challenge_id`, `decision: "accept"\|"decline"`, and `team_id` when accepting | Only the challenged player can respond. Accept atomically creates an in-progress battle and hidden initial state; expired invitations are transitioned to `expired`. |
-| `list_players` | optional `query`, `limit` | Lists opt-in public profiles using the bounded `get_public_players` RPC. No private profile or unconsented balance data is returned. |
-| `get_profile_visibility` | none | Returns the verified player's current public/private profile setting. |
-| `set_profile_visibility` | `visibility: "public" | "private"` | Changes only the verified player's directory visibility; profile creation remains private by default. |
-| `presence_heartbeat` | `session_id` UUID | Renews the current browser tab's 60-second presence lease using database time. |
-| `presence_leave` | `session_id` UUID | Marks the current browser tab's presence lease offline. Lost clients expire after the lease timeout. |
-| `list_teams` | none | Lists only the verified player’s team IDs and revisions (without snapshots). |
-| `list_challenges` | optional `status`, `limit` | Lists only challenges where the verified player is challenger or opponent. |
-| `list_battles` | optional `limit` | Lists the verified player’s battles and a narrow room view: HP/guard, revision, team labels, status and turn. It never returns the full hidden-state JSON or opponent team snapshot. |
-| `battle_action` | `battle_id`, `expected_revision`, `command: "strike"\|"brace"` | Submits a command for the verified player. Database state, participant/turn checks, revision CAS, result and winner are server-owned. `command` is separate from top-level `action` to avoid key collision. |
+| `list_players` | optional `query`, `limit` | Lists opted-in public profiles with `bio` and `avatar_url`; balance fields appear only when `show_balances` is enabled. |
+| `get_profile_visibility` | none | Returns the verified player's profile visibility. |
+| `set_profile_visibility` | `visibility: "public" | "private"` | Changes the verified player's discoverability; profiles default to private. |
+| `presence_heartbeat` | `session_id` UUID | Renews the current browser tab's 60-second presence lease. |
+| `presence_leave` | `session_id` UUID | Expires this tab's lease. |
+| `search_players` | `query`, optional `limit`, `cursor` | Searches discoverable players with validated paging. |
+| `list_friends` | optional `limit`, `cursor` | Lists accepted friends. |
+| `list_friend_requests` | `direction: "inbox" | "outbox"`, optional `limit`, `cursor` | Lists incoming or outgoing requests. |
+| `send_friend_request` | `player_id` | Sends a friend request. |
+| `respond_friend_request` | `request_id`, `decision: "accept" | "decline"` | Responds to an incoming request. |
+| `remove_friend` | `player_id` | Removes the friendship and pending requests between the pair. |
+| `send_message` | `recipient_id`, `text` | Sends a private message to an accepted friend. |
+| `list_messages` | `player_id`, optional `limit`, `cursor` | Returns a page of direct messages, newest first. |
+| `publish_team` | `team: { slot, name, format, visibility, team_data, expected_revision? }` | Creates or optimistically updates an owned preview-team snapshot. |
+| `list_teams` | none | Lists the verified player's team IDs and revisions, not team snapshots. |
+| `challenge` | `opponent_id`, `team_id` | Challenges a distinct discoverable player using an owned team snapshot. |
+| `list_challenges` | optional `limit`, `status` | Lists only challenges where the verified player is a participant. |
+| `respond_challenge` | `challenge_id`, `decision: "accept" | "decline"`, `team_id` when accepting | Only the challenged player can respond; acceptance creates the match atomically. |
+| `list_battles` | optional `limit` | Lists the participant's narrow battle projection and advances combat to server time. |
+| `advance_battle` | `battle_id`, optional `expected_revision` | Advances one room to server time; stale revisions are rejected. |
 
-Example request:
+`publish_team` sends six preview slots as bounded opaque `team_data`; it never sends `gameData`, inventory, currency, progression, full creature records, or active local battle state. Team visibility defaults to private.
 
-```json
-{
-  "action": "battle_action",
-  "battle_id": "3f4adf74-a4aa-4e50-aadc-8d0edbb171ad",
-  "expected_revision": 2,
-  "command": "strike"
-}
-```
+## Social behavior
 
-A stale expected revision, non-current player, completed battle, or unsupported action is rejected. The action endpoint deliberately ignores client-supplied winner, result, HP, or reward fields; those are not inputs to the combat RPC.
+The friend-request, friendship, and direct-message tables are RLS-protected. All mutations go through service-role-only RPCs after the Edge Function derives the actor from the verified token. Direct messages require an accepted friendship. Message history is cursor-paginated; requests and messages are not exposed to other players.
 
-## Combat scope and unsupported behavior
+## Automatic battle scope
 
-This is an authoritative proof-of-boundary combat subset, not a port of the browser game's full battle engine. It starts each combatant at 100 HP. `strike` deals a fixed 20 HP, or 10 HP if the target has a one-use guard. `brace` prepares that one-use guard and deals no damage. Turns alternate, the first knockout ends the match, and a deterministic `minimal-v1` result is recorded. The client now shows rooms, sends revisioned actions, refreshes state after actions, and polls every five seconds while visible. State changes are serialized under row locks and an expected-revision predicate. No rewards are granted.
+The ruleset is `shurikendex-vs-fixed-v1`. Moves resolve in simulated 2,000 ms steps when a participant requests `list_battles` or `advance_battle`; there is no continuously running server tick. Speed, Speed IVs, and move timer metadata do not control timing. Each request processes at most one hour of elapsed time, and later requests catch up any remainder. The server owns canonical move data, battle clocks, seeded damage randomness, status and stage state, faint switches, and outcomes. Battle progression uses server time and a transactional revision compare-and-set. Clients cannot submit HP, winner, result, or rewards.
 
-The current schema does not define a canonical creature-stat catalog, move/effect rules, status effects, random seed protocol, or reward economy. Those rules are intentionally unsupported here; adding rewards, ties, timeouts/forfeits, action idempotency beyond revision CAS, team/member validation, matchmaking, rate limiting, private-player challenges, or the full game combat engine requires explicit product rules and tests. Challenge records still omit joined counterpart display names. Do not treat `minimal-v1` battles as ranked/production balance results.
+The combat subset uses a generated canonical catalog, ShurikenDex's 1.5×/0.5× type chart, STAB, game stat-star damage, a seeded bounded damage roll, move cycling, automatic switches, and a curated set of status and stat-stage effects. Unsupported status-only move sets fall back to Tackle. Abilities, held items, weather, fields, multihit, and legacy JavaScript move callbacks are outside this version. Level and IV values are range-checked but client-selected; they are not checked against local save progression. Matches are casual, unranked, and grant no rewards.
+
+Legacy `minimal-v1` battles remain read-only archives. The server exposes a safe public projection and keeps hidden state, clocks, PRNG state, and team snapshots private.
 
 ## Local two-account E2E test
 
-`supabase/config.jsonc` configures a disposable local project with the app callback on port 4173, local email capture, and the `multiplayer` function's in-handler JWT verification. It is not linked to the hosted project. Do not run deployment commands for this E2E flow.
+`supabase/config.jsonc` configures a disposable local project with the app callback on port 4173, local email capture, and the `multiplayer` function. It is not linked to production. The E2E test requires Docker or Podman, local Auth, Inbucket, and the locally served function. It creates temporary users with the local service-role key and rejects non-local URLs. Never export production keys into the test environment.
 
-1. Install Docker Desktop/Engine and make sure its daemon is running. In the repo, run `npm ci` and install Chromium once with `npx playwright install chromium`.
-2. Start the disposable stack with `npx --yes supabase@latest start`. This applies the checked-in migrations to the local database; it does not deploy or change the hosted project.
-3. In a second terminal, start the function with `npx --yes supabase@latest functions serve multiplayer --no-verify-jwt`.
-4. In another terminal, start the static app with `npm run start:e2e`.
-5. Run `npx --yes supabase@latest status` and set `SUPABASE_URL=http://127.0.0.1:54321`, `APP_URL=http://127.0.0.1:4173`, `INBUCKET_URL=http://127.0.0.1:54324`, plus the local `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` shown by that command. In a fourth terminal, run `npm run test:e2e`.
+1. Install and start Docker Engine or Docker Desktop. Install project test dependencies and Chromium if required by the local setup.
+2. Start the disposable stack with `npx --yes supabase@latest start`.
+3. Serve the function with `npx --yes supabase@latest functions serve multiplayer --no-verify-jwt`.
+4. Start the static app with `npm run start:e2e`.
+5. Use `npx --yes supabase@latest status` to get the local URL and keys, then run `npm run test:e2e` with local-only `SUPABASE_URL`, `APP_URL`, `INBUCKET_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` values.
 
-The test refuses non-loopback app, Supabase, or Inbucket URLs; it creates two uniquely named local Auth users, signs each in through a separate Playwright context and Inbucket magic link, verifies reciprocal online visibility and last-seen behavior, toggles one profile private, and deletes its local test users afterward. Never export hosted project keys into these test variables. If a test fails before cleanup completes, delete only the uniquely prefixed local E2E users from the local Auth instance.
+The E2E test was not run in the current release validation environment because Docker and Podman were unavailable.
 
 ## Tests and verification
 
-Run the API validator and migration invariant tests with Node's built-in runner (Node 22):
+Run the repository tests, static checks, and Deno type check:
 
 ```sh
-node --experimental-strip-types --test supabase/functions/multiplayer/index_test.mjs
+npm test
+npm run check
+npx --yes deno check supabase/functions/multiplayer/index.ts
 ```
 
-Deno is not installed in the sandbox; Node syntax checks, repository checks, and the nine unit tests pass. The Playwright E2E script was not run here because Docker/Podman and a local Supabase stack are unavailable. Production migration version `20261207131753` and Edge Function v5 are deployed; the migration's public RPC shape/grants and server-only heartbeat RPC grant were verified. The Site URL is `https://shurikendex.vercel.app`, with the exact callback `https://shurikendex.vercel.app/` allowlisted. Email uses Supabase's default sender (no custom SMTP); a real confirmation email was received previously and the user was recorded as confirmed. The production UI session, a valid-token protected request, and two-account E2E remain unverified; multiplayer remains experimental. The project linter reports the publicly executable `get_public_players` SECURITY DEFINER RPC (intentional: it filters to opted-in profiles), `battle_states` RLS without browser policies (intentional: server-only), and unused indexes in the currently empty database.
-
-The public directory RPC is a `SECURITY DEFINER` function intentionally executable by `anon` and `authenticated`; it returns only opt-in public profile columns and balance fields only when `show_balances` is true. `battle_states` has RLS enabled without browser policies by design.
+The current suite passes 32 tests. Production smoke checks passed for public `list_players` (HTTP 200) and unauthenticated `list_challenges` (HTTP 401). Two-account behavior still needs a disposable local E2E run. Never expose the service-role key in frontend code or source control.

@@ -1,74 +1,68 @@
 # Online client integration
 
-This is a frontend-only adapter for the existing static game. It uses the Supabase JavaScript v2 CDN and the project's browser-safe publishable key. It does **not** change or upload `localStorage.gameData`; the offline game and its save/load/export/import behavior remain local. Online operations use the authenticated Supabase Edge Function named `multiplayer` only. The browser does not write directly to tables or contain a service-role key.
+The static game uses the Supabase JavaScript v2 CDN and a browser-safe publishable key. All multiplayer reads and writes go through the `multiplayer` Edge Function. The browser never writes directly to protected tables and never contains a service-role key. The adapter does not read, write, or upload `localStorage.gameData`.
 
-## Setup and email redirects
+## Setup and deployment
 
-The Supabase URL and publishable key are in `scripts/online.js`. The client loads `@supabase/supabase-js@2` from jsDelivr. Serve the game from a stable HTTPS URL for production authentication (localhost is suitable for local testing).
+The Supabase URL and publishable key are in `scripts/online.js`. The client loads `@supabase/supabase-js@2` from jsDelivr. Serve the game from a stable HTTPS URL for production authentication; localhost is suitable for local testing.
 
-Supabase Authentication → URL Configuration must use the production origin as the Site URL and allow the exact deployed game URL (including any path) under Redirect URLs. Magic-link sign-in requests redirect to the current page URL. Configure email delivery/template behavior as appropriate.
+Supabase Authentication → URL Configuration must use the production origin as the Site URL and allow the exact deployed game URL under Redirect URLs. Magic-link requests return to the current page URL. Configure email delivery and templates as needed.
 
-The server API migration is live as version `20261207021301` (`shurikendex_server_multiplayer_api`), the presence migration is live as version `20261207131753` (`shurikendex_player_presence`), and `multiplayer` Edge Function v5 is active. The directory RPC return shape and grants were verified after migration; the heartbeat RPC is not executable by `anon`. The Vercel page and script now serve the profile visibility control and presence/last-seen client. Supabase Auth has email/signup enabled and auto-confirm disabled. The Site URL is `https://shurikendex.vercel.app`, and the exact root callback `https://shurikendex.vercel.app/` is allowlisted. Email uses the default sender (no custom SMTP). A real confirmation email was received previously, its link returned to the production callback, and Supabase recorded the email as confirmed with a sign-in timestamp. Production restored-session behavior, a valid-token protected request, and the two-account local E2E test remain unverified, so multiplayer remains experimental.
+The production project is `nkrivafzcvsvwobniqow`. Its remote migration history matches the checked-in versions `20261210081950` (`shurikendex_social`) and `20261210082025` (`shurikendex_vs_auto_battles`), following the earlier core, API, presence, and challenge-snapshot migrations. The `multiplayer` Edge Function is active at version 6. Gateway `verify_jwt` is disabled because `list_players` is public; every protected action verifies the bearer token in the handler. Production smoke tests returned HTTP 200 for `list_players` and HTTP 401 for unauthenticated `list_challenges`.
 
 ## Edge Function request contract
 
-Each call is `supabase.functions.invoke("multiplayer", { body: { action, ...payload } })`. The function verifies bearer tokens itself; its gateway deployment uses `verify_jwt=false` only to allow the public directory request, including the publishable-key Bearer header emitted by the browser client. Invalid tokens are ignored only for `list_players`; every other action requires a verified session. It returns JSON and non-2xx status codes for failures.
+Each call is `supabase.functions.invoke("multiplayer", { body: { action, ...payload } })`. Protected actions derive the player ID from the verified Supabase session, not from request fields. Invalid or missing user tokens are rejected for protected actions. `list_players` is public and returns only opt-in public profiles.
 
 | Action | Auth | Request payload after `action` | Behavior |
 | --- | --- | --- | --- |
-| `list_players` | Optional (public directory) | `{ limit: 50 }` | Returns only opt-in public profiles; no private profile or unconsented balances. |
-| `get_profile_visibility` | Required | `{}` | Returns the signed-in player's own `profile_visibility`. |
-| `set_profile_visibility` | Required | `{ visibility: "public" | "private" }` | Changes only the signed-in player's directory visibility. New profiles remain private by default. |
-| `presence_heartbeat` | Required | `{ session_id }` | Renews this browser tab's presence lease for 60 seconds. The client renews every 20 seconds while the Online panel is open and visible. |
-| `presence_leave` | Required | `{ session_id }` | Expires this tab's lease on sign-out, panel close, or tab hide. A lost connection expires automatically. |
-| `list_teams` | Required | `{}` | Returns the signed-in owner's team IDs, slots, visibility, and revisions; not team snapshots. |
-| `list_challenges` | Required | `{ limit: 50 }` | Returns only challenge rows where the signed-in player is challenger or opponent. |
-| `challenge` | Required | `{ opponent_id, team_id }` | Challenges a distinct, publicly discoverable player using the caller's owned team snapshot. |
+| `list_players` | Optional | `{ query?, limit? }` | Returns opted-in profile fields, including bio and avatar URL. Balances appear only when `show_balances` is enabled (false by default); stale last-seen timestamps are suppressed. |
+| `get_profile_visibility` | Required | `{}` | Returns the signed-in player's own visibility. |
+| `set_profile_visibility` | Required | `{ visibility: "public" | "private" }` | Changes directory visibility; new profiles default to private. |
+| `presence_heartbeat` | Required | `{ session_id }` | Renews this browser tab's 60-second presence lease. |
+| `presence_leave` | Required | `{ session_id }` | Expires this tab's lease on sign-out, panel close, or hide. |
+| `search_players` | Required | `{ query, limit?, cursor? }` | Searches discoverable players; page size is capped at 50. |
+| `list_friends` | Required | `{ limit?, cursor? }` | Lists the signed-in player's accepted friends. |
+| `list_friend_requests` | Required | `{ direction: "inbox" | "outbox", limit?, cursor? }` | Lists incoming or outgoing requests. |
+| `send_friend_request` | Required | `{ player_id }` | Sends a request to another player. |
+| `respond_friend_request` | Required | `{ request_id, decision: "accept" | "decline" }` | Accepts or declines an incoming request. |
+| `remove_friend` | Required | `{ player_id }` | Removes an accepted friendship and pending requests between the pair. |
+| `send_message` | Required | `{ recipient_id, text }` | Sends a private message to an accepted friend. Text is trimmed and limited to 1–1,000 Unicode characters. |
+| `list_messages` | Required | `{ player_id, limit?, cursor? }` | Lists a friend's conversation in pages, newest first. |
+| `publish_team` | Required | `{ team: { slot, name, format, visibility, team_data, expected_revision? } }` | Publishes a bounded team snapshot; updates use optimistic revisions. |
+| `list_teams` | Required | `{}` | Returns the owner's team IDs, slots, visibility, and revisions, not snapshots. |
+| `list_challenges` | Required | `{ limit?, status? }` | Returns only challenge rows where the signed-in player is a participant. |
+| `challenge` | Required | `{ opponent_id, team_id }` | Challenges a distinct discoverable player with an owned team snapshot. |
 | `respond_challenge` | Required | `{ challenge_id, decision: "accept" | "decline", team_id? }` | Only the challenged player can respond; acceptance atomically creates the match. |
-| `publish_team` | Required | `{ team: { slot, name, format, visibility, team_data, expected_revision? } }` | Publishes a bounded selected-team snapshot; updates use optimistic revision checks. |
-| `list_battles` | Required | `{ limit: 20 }` | Returns only the caller's battle rooms and a narrow state projection: HP, guard, revision, turn, status and team labels. Hidden state is not returned wholesale. |
-| `battle_action` | Required | `{ battle_id, expected_revision, command: "strike" | "brace" }` | Applies a server-owned, current-turn action. The client cannot supply HP, winner, result or reward. `command` is distinct from top-level `action`. |
+| `list_battles` | Required | `{ limit? }` | Returns the caller's narrow room projection and advances server-time combat before returning. |
+| `advance_battle` | Required | `{ battle_id, expected_revision? }` | Advances one participant's battle to server time; stale expected revisions are rejected. |
 
-The API action `battle_action` is the route discriminator; the combat operation is carried in `command`. Example:
+List limits are bounded at 50. Social list responses include `has_more` and a validated `next_cursor`; pass that cursor back to load older pages. Cursor fields are opaque to the UI except for server-side validation.
 
-```json
-{
-  "action": "battle_action",
-  "battle_id": "3f4adf74-a4aa-4e50-aadc-8d0edbb171ad",
-  "expected_revision": 2,
-  "command": "strike"
-}
-```
+`publish_team` sends a versioned, minimal preview-team representation. Empty slots use null IDs. The request contains six slots of opaque `team_data`; it never includes the offline save, active battle state, inventory, currency, progress, or complete creature records. Teams default to private visibility.
 
-`publish_team` sends only a versioned, minimal preview-team representation; empty slots have null IDs:
+## Friends and direct messages
 
-```json
-{
-  "schemaVersion": 1,
-  "game": "ShurikenDex",
-  "name": "Team 1",
-  "slots": [
-    { "slot": 1, "pokemonId": "...", "heldItemId": null }
-  ]
-}
-```
+Friend requests, accepted friendships, and direct messages are stored in RLS-protected tables. The server derives the actor from the verified token and calls service-role-only RPCs. Messages can be sent only between accepted friends. The client refreshes social state after writes and paginates message history so older conversations are available without loading an unbounded transcript.
 
-The actual request sends all six slots as opaque `team_data`, never `saved`, active battle state, item inventory, progress, complete creature records, or the full offline save. It extracts IDs from `saved.previewTeams[saved.currentPreviewTeam]` at click time. Published teams default to private visibility. The online client loads the player's team IDs to choose for challenge creation/acceptance; if no matching team is published, it asks the player to publish first.
+The social routes validate UUIDs, query lengths, message length, control characters, page sizes, and cursor shapes. Database errors are returned as generic user-facing messages rather than raw SQL details.
 
-## Battle-room behavior
+## Presence and profile visibility
 
-Accepted matches appear under **Battle rooms**. The client displays server HP, turn owner, status and revision, enables Strike/Brace only on the authenticated player's turn, sends the observed `expected_revision`, then reloads the server view. A stale revision is rejected and refreshed instead of being guessed locally. While the panel is open and visible, active rooms poll every five seconds; opening the panel after a reload also reloads rooms from the server. Polling is a delivery mechanism, not authority.
+Presence is tracked per player and browser tab in the server-only `player_presence` table. A heartbeat renews a 60-second lease every 20 seconds while the Online panel is open and visible. A lost connection expires automatically. Opted-in public profiles remain listed after going offline; a last-seen timestamp older than 30 days is suppressed. Profile visibility does not change team visibility.
 
-Presence is tracked per player and browser tab in the server-only `player_presence` table. The public directory returns `online_now` and `last_seen_at` only for profiles that have opted into public visibility. Online status expires 60 seconds after the last heartbeat; while the panel is open and visible, clients renew every 20 seconds and refresh the directory. Timestamps older than 30 days are not exposed. Private profiles are omitted entirely. The profile toggle changes only profile discoverability; it does not change team visibility.
+The public directory may expose profile bio and avatar URL. Balance fields are returned only when `show_balances` is true; the setting defaults to false. Players should enable public visibility only when they want these public profile fields discoverable.
 
-The current trusted `minimal-v1` ruleset is only a boundary test: 100 HP each, Strike for 20 damage (10 into a one-use guard), Brace to set that guard, alternating turns, and no rewards. It is not the game's full exploration combat engine and must not be marketed as ranked or production balance.
+## Automatic battle-room behavior
 
-All server-provided names and statuses are rendered with DOM `textContent`. Protected operations derive player identity from the verified bearer token. The server enforces participant checks, bounded inputs, current-turn checks and revision CAS. It does not yet provide profile-name editing, block/report, rate limits, a full combat engine, or reward settlement.
+Accepted challenges start the versioned `shurikendex-vs-fixed-v1` ruleset. Both sides' moves resolve automatically at a simulated fixed 2,000 ms cadence when a participant requests `list_battles` or `advance_battle`; there is no continuously running server tick. Speed, Speed IVs, and move timer metadata do not control timing. Each request processes at most one hour of elapsed time, and later requests catch up any remaining backlog. The client has no Strike/Brace controls. Server time, server-owned hidden state, revision checks, and a transactional RPC determine battle progress and outcomes.
+
+The supported combat subset uses canonical server-side species and move data, ShurikenDex's 1.5×/0.5× type chart, STAB, levels and game stat-star damage, seeded bounded damage variance, automatic move cycling, switches after a faint, and curated status and stat-stage effects. Unsupported status-only move sets fall back to Tackle. This is not exact exploration-mode parity: abilities, held items, weather, fields, multihit, and legacy JavaScript move callbacks are not implemented. Levels and IVs are range-checked but remain client-selected; the server does not verify them against offline progression. Battles are casual and unranked, and grant no rewards.
+
+The public battle response omits private hidden state, clocks, PRNG state, and internal snapshots. `list_battles` and `advance_battle` advance elapsed server time and reject a stale revision when one is supplied. Legacy `minimal-v1` rooms are shown as read-only archives. The UI's room polling is a delivery mechanism, not the authority.
 
 ## Offline compatibility and release gate
 
-If the user is offline, online controls stop and the UI says so. It does not mutate local game state as a fallback. Keep offline play available and do not assume account backup or synchronization. Before public release, verify the post-callback signed-in UI and one valid-token protected request (email delivery/confirmation and the production redirect have passed), then run two separate accounts/devices through profile privacy, presence expiry, team publication, challenge acceptance/decline, battle turns, stale actions, disconnect/reconnect and authorization checks.
+Offline play and local saves continue to work without a network connection. Online state is not an account backup for `gameData`.
 
-## Local two-account Playwright test
-
-The local E2E test is `tests/e2e/online-presence.spec.mjs`. It is intended only for a disposable local Supabase stack: it requires local Auth, the Inbucket mail catcher, and the locally served `multiplayer` function. It creates unique temporary users using the local service-role key and deletes them in cleanup. It must reject non-local Supabase URLs. Do not point the test at production or put local service-role values in the frontend or source control. See `supabase/README.md` for local startup and test commands.
+The local two-account Playwright test is `tests/e2e/online-presence.spec.mjs`. It requires a disposable local Supabase stack, Docker, local Auth, the Inbucket mail catcher, and the locally served function. It creates temporary users with the local service-role key and rejects non-local URLs. The test was not run in the current release validation environment because Docker and Podman were unavailable. Do not point it at production or place service-role values in the frontend or source control.
